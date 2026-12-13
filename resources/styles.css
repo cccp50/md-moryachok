@@ -298,7 +298,8 @@ html[data-theme="night"] .workspace {
   display: none;
 }
 .pane.mode-split .preview-wrap { display: block; border-left: 3px solid var(--line); }
-.pane.mode-preview .preview-wrap { display: block; }
+.pane.mode-preview .preview-wrap { display: block; flex-basis: 100%; }
+.pane.mode-preview .md-body { max-width: 920px; margin: 0 auto; }
 
 /* ---- стек редактора: подсветка под прозрачным textarea ---- */
 .editor-stack { position: absolute; inset: 0; overflow: hidden; }
@@ -377,7 +378,6 @@ html[data-theme="night"] .hl-quote { background: rgba(153,166,218,.08); }
   user-select: text;
   cursor: text;
 }
-.pane.mode-preview .md-body { max-width: 920px; margin: 0 auto; }
 .md-body > :first-child { margin-top: 0; }
 .md-body h1, .md-body h2, .md-body h3,
 .md-body h4, .md-body h5, .md-body h6 {
@@ -711,6 +711,8 @@ html[data-theme="night"] .overlay { background: rgba(27,22,29,.55); }
 .about-hero .mascot-wrap svg { width: 108px; height: auto; }
 .about-name { font-size: 21px; font-weight: 800; }
 .about-sub { color: var(--ink-soft); font-size: 13px; }
+.about-thanks { margin-top: 10px; padding-top: 10px; border-top: 2.5px dashed var(--line); text-align: center; color: var(--ink-soft); font-size: 13px; }
+.about-thanks b { color: var(--ink); font-size: 14px; }
 .hotkeys { width: 100%; border-collapse: collapse; font-size: 13.5px; margin-top: 6px; }
 .hotkeys td { padding: 5.5px 8px; border-bottom: 2px solid var(--paper2); }
 .hotkeys td:first-child { width: 130px; }

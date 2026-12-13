@@ -134,10 +134,8 @@ async function stGet(key) {
 }
 
 /* ============================================================
-   Ассоциация .md и файлы из командной строки
+   Файлы из командной строки
    ============================================================ */
-const ASSOC_PROG_ID = 'Moryachok.Markdown';
-
 function cleanArg(arg) {
   return String(arg == null ? '' : arg).replace(/^"+|"+$/g, '').trim();
 }
@@ -146,126 +144,6 @@ function getLaunchFiles() {
   const args = Array.isArray(window.NL_ARGS) ? window.NL_ARGS.map(cleanArg) : [];
   // Аргумент 0 — путь к самому exe; Neutralino-флаги начинаются с --.
   return args.slice(1).filter(a => a && !a.startsWith('--') && MD_EXT.test(a));
-}
-
-function getExePath() {
-  const args = Array.isArray(window.NL_ARGS) ? window.NL_ARGS.map(cleanArg) : [];
-  return args.find(a => /\.exe$/i.test(a)) || args[0] || null;
-}
-
-function psQuote(value) {
-  return "'" + String(value).replace(/'/g, "''") + "'";
-}
-
-function encodePowerShell(script) {
-  let binary = '';
-  for (let i = 0; i < script.length; i++) {
-    const code = script.charCodeAt(i);
-    binary += String.fromCharCode(code & 0xff, code >> 8);
-  }
-  return btoa(binary);
-}
-
-async function runPowerShell(script) {
-  const r = await NL.os.execCommand(
-    'powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' +
-    encodePowerShell(script)
-  );
-  if (r && typeof r.exitCode === 'number' && r.exitCode !== 0) {
-    throw new Error(r.stdErr || r.stdOut || ('PowerShell: ' + r.exitCode));
-  }
-  return r;
-}
-
-async function registerMarkdownAssociation() {
-  if (!NATIVE || window.NL_OS !== 'Windows') {
-    toast('Регистрация ассоциаций доступна только в Windows-приложении', 'err');
-    return false;
-  }
-  const exe = getExePath();
-  if (!exe) {
-    toast('Не удалось определить путь к Moryachok.exe', 'err');
-    return false;
-  }
-
-  const command = '"' + exe + '" "%1"';
-  const script = [
-    "$progId = " + psQuote(ASSOC_PROG_ID),
-    "$exe = " + psQuote(exe),
-    "$cmd = " + psQuote(command),
-    "$root = 'HKCU:\\Software\\Classes'",
-    "New-Item -Path ($root + '\\' + $progId) -Force | Out-Null",
-    "Set-ItemProperty -Path ($root + '\\' + $progId) -Name '(Default)' -Value 'Markdown — Морячок'",
-    "New-Item -Path ($root + '\\' + $progId + '\\shell\\open\\command') -Force | Out-Null",
-    "Set-ItemProperty -Path ($root + '\\' + $progId + '\\shell\\open\\command') -Name '(Default)' -Value $cmd",
-    "New-Item -Path ($root + '\\' + $progId + '\\DefaultIcon') -Force | Out-Null",
-    "$icon = '\"' + $exe + ',0\"'",
-    "Set-ItemProperty -Path ($root + '\\' + $progId + '\\DefaultIcon') -Name '(Default)' -Value $icon",
-    "foreach ($ext in @('.md', '.markdown', '.mdown', '.mkd')) {",
-    "  New-Item -Path ($root + '\\' + $ext) -Force | Out-Null",
-    "  Set-ItemProperty -Path ($root + '\\' + $ext) -Name '(Default)' -Value $progId",
-    "  New-Item -Path ($root + '\\' + $ext + '\\OpenWithProgids') -Force | Out-Null",
-    "  New-ItemProperty -Path ($root + '\\' + $ext + '\\OpenWithProgids') -Name $progId -Value '' -PropertyType String -Force | Out-Null",
-    "  $fx = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\' + $ext + '\\OpenWithProgids'",
-    "  New-Item -Path $fx -Force | Out-Null",
-    "  New-ItemProperty -Path $fx -Name $progId -Value '' -PropertyType String -Force | Out-Null",
-    "}",
-    "Add-Type -Namespace Moryachok -Name Shell -MemberDefinition '[DllImport(\"shell32.dll\")] public static extern void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);'",
-    "[Moryachok.Shell]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)",
-    "Write-Output 'OK'"
-  ].join('\n');
-
-  try {
-    const r = await runPowerShell(script);
-    if (!r || !/OK/.test(r.stdOut || '')) {
-      throw new Error((r && r.stdErr) || 'Register: no confirmation');
-    }
-    return true;
-  } catch (e) {
-    toast('Не удалось зарегистрировать Морячок для .md: ' + (e.message || e), 'err');
-    return false;
-  }
-}
-
-async function openMarkdownWithDialog() {
-  const temp = await NL.os.getPath('temp');
-  const sample = joinPath(temp, 'moryachok-vybor-prilozheniya.md');
-  await NL.filesystem.writeFile(
-    sample,
-    '# Морячок\r\n\r\nВыберите «Морячок» и отметьте «Всегда использовать это приложение для файлов .md».\r\n'
-  );
-  await NL.os.execCommand(
-    'rundll32.exe shell32.dll,OpenAs_RunDLL "' + sample + '"',
-    { background: true }
-  );
-}
-
-async function makeMarkdownDefault() {
-  if (!await registerMarkdownAssociation()) return;
-  const choice = await showModal({
-    title: 'Файлы Markdown',
-    bodyHTML:
-      '<p>Морячок зарегистрирован в Windows как приложение для <b>.md</b>, <b>.markdown</b>, <b>.mdown</b> и <b>.mkd</b>.</p>' +
-      '<p>Windows не позволяет приложениям тихо менять «приложение по умолчанию». Выберите способ, чтобы назначить Морячок:</p>' +
-      '<ul><li><b>Выбрать приложение</b> — откроется системное окно «Открыть с помощью»; выберите Морячок и поставьте галочку «Всегда использовать это приложение»;</li>' +
-      '<li><b>Настройки Windows</b> — откроется раздел «Приложения по умолчанию».</li></ul>',
-    buttons: [
-      { label: 'Выбрать приложение…', value: 'openwith', cls: 'btn-primary' },
-      { label: 'Настройки Windows', value: 'settings' },
-      { label: 'Позже', value: 'later' }
-    ]
-  });
-  if (choice === 'openwith') {
-    try {
-      await openMarkdownWithDialog();
-      toast('Выберите Морячок и отметьте «Всегда использовать…»', 'ok', 6000);
-    } catch (e) {
-      toast('Не удалось открыть окно выбора приложения', 'err');
-    }
-  } else if (choice === 'settings') {
-    try { await NL.os.open('ms-settings:defaultapps'); }
-    catch (e) { toast('Не удалось открыть настройки Windows', 'err'); }
-  }
 }
 
 /* ============================================================
@@ -281,7 +159,12 @@ const state = {
   recents: [],
   find: { open: false, caseSensitive: false, matches: [], idx: -1 },
   welcomeShown: false,
-  sessionSaved: false
+  sessionSaved: false,
+  win: null,
+  rememberPos: false,
+  restorePos: false,
+  openPos: {},
+  cursorPos: {}
 };
 
 const workspace = $('#workspace');
@@ -347,7 +230,7 @@ function newTab(opts) {
     path: opts.path || null,
     name: opts.name || ('новый-' + (state.seq - 1) + '.md'),
     savedContent: opts.content !== undefined ? opts.content : '',
-    viewMode: opts.viewMode || 'edit'
+    viewMode: opts.viewMode || 'preview'
   };
   buildPane(tab);
   tab.el.ta.value = opts.content !== undefined ? opts.content : '';
@@ -686,7 +569,7 @@ const MD_FILTERS = [
 ];
 
 function newFile() {
-  const t = newTab({ viewMode: state.tabs.length ? activeTab().viewMode : 'edit' });
+  const t = newTab({ viewMode: state.tabs.length ? activeTab().viewMode : 'preview' });
   t.el.ta.focus();
 }
 
@@ -721,7 +604,7 @@ async function loadFile(path, opts) {
     path,
     name: basename(path),
     content,
-    viewMode: opts.viewMode || (state.tabs.length ? activeTab().viewMode : 'edit')
+    viewMode: opts.viewMode || (state.tabs.length ? activeTab().viewMode : 'preview')
   });
   saveSession();
   return t;
@@ -777,7 +660,7 @@ function addRecent(path) {
 }
 
 async function openWelcome() {
-  newTab({ name: 'приветствие.md', content: WELCOME, viewMode: 'split' });
+  newTab({ name: 'приветствие.md', content: WELCOME, viewMode: 'preview' });
 }
 
 /* ============================================================
@@ -973,7 +856,8 @@ function showAbout() {
       '<div class="about-sub">судовой журнал для Markdown · ★</div></div>' +
       '<p>Просто блокнот с вкладками, который понимает Markdown: файлы лежат там, куда вы их сохранили, — никаких облаков и аккаунтов. Полный вперёд, товарищ!</p>' +
       '<table class="hotkeys">' + hot + '</table>' +
-      '<p class="about-sub" style="margin-top:12px">Сделан на Neutralino.js и чистом JavaScript — ни одного лишнего мегабайта. Семь футов под килем!</p>',
+      '<p class="about-sub" style="margin-top:12px">Сделан на Neutralino.js и чистом JavaScript — ни одного лишнего мегабайта. Семь футов под килем!</p>' +
+      '<p class="about-thanks">Спасибо сказать <b>@vnvax</b></p>',
     buttons: [{ label: 'Отлично', value: 'ok', cls: 'btn-primary' }]
   });
 }
@@ -1068,14 +952,26 @@ function openMainMenu(anchor) {
         toast(state.autosave ? 'Автосохранение включено. Так точно!' : 'Автосохранение выключено', 'ok');
       }
     },
+    {
+      label: 'Запоминать, где закрылся',
+      hint: state.rememberPos ? 'вкл' : 'выкл',
+      checked: state.rememberPos,
+      action: async () => {
+        state.rememberPos = !state.rememberPos;
+        if (state.rememberPos) {
+          stashCursor();
+          toast('Положение курсора и размер окна теперь запоминаются', 'ok');
+        } else {
+          state.win = null;
+          state.openPos = {};
+          state.cursorPos = {};
+          toast('Теперь файлы всегда открываются сначала', 'ok');
+        }
+        await flushPositions();
+      }
+    },
     { label: 'Экспорт в HTML…', hint: 'готовая страница', action: exportHTML },
     '-',
-    {
-      label: 'Сделать основным для .md…',
-      sub: 'Windows: приложение по умолчанию',
-      disabled: !NATIVE || window.NL_OS !== 'Windows',
-      action: makeMarkdownDefault
-    },
     { label: 'О программе', action: showAbout }
   );
   openMenu(items, r.left, r.bottom + 6);
@@ -1144,14 +1040,55 @@ async function exportHTML() {
 /* ============================================================
    13. Настройки и сессия
    ============================================================ */
-function savePrefs() {
-  stSet('prefs', {
+async function savePrefs() {
+  return stSet('prefs', {
     theme: state.theme,
     zoom: state.zoom,
     autosave: state.autosave,
     recents: state.recents,
-    welcomeShown: state.welcomeShown
+    welcomeShown: state.welcomeShown,
+    rememberPos: state.rememberPos,
+    win: state.rememberPos ? state.win : null
   });
+}
+
+/* ============================================================
+   13.1 Состояние окна: первый запуск — во весь экран,
+        дальше помним размер и положение
+   ============================================================ */
+async function restoreWindowState() {
+  if (!NATIVE) return;
+  const w = state.restorePos && state.win ? state.win : {};
+  const hasSize = w.w >= 420 && w.h >= 320;
+  const hasPos = Number.isFinite(w.x) && Number.isFinite(w.y) && w.x > -30000 && w.y > -30000;
+  try {
+    /* Сначала задаём «нормальные» границы окна (при hidden окно стоит в служебной
+       координате), чтобы разворот/восстановление работали осмысленно. */
+    await NL.window.setSize(hasSize ? { width: w.w, height: w.h } : { width: 1000, height: 640 });
+    if (hasPos) await NL.window.move(w.x, w.y);
+    else await NL.window.center();
+  } catch (e) {}
+  if (!state.win || w.max) {
+    try { await NL.window.maximize(); } catch (e) {}
+  }
+}
+
+async function rememberWindowState() {
+  if (!NATIVE) return;
+  /* Без галочки положение и размер не сохраняются. */
+  if (!state.rememberPos) return;
+  try {
+    if (await NL.window.isMaximized()) {
+      state.win = Object.assign({}, state.win || {}, { max: true });
+      return;
+    }
+    const p = await NL.window.getPosition();
+    const s = await NL.window.getSize();
+    if (p && s && s.width >= 420 && s.height >= 320 &&
+        Number.isFinite(p.x) && Number.isFinite(p.y) && p.x > -30000 && p.y > -30000) {
+      state.win = { x: p.x, y: p.y, w: s.width, h: s.height, max: false };
+    }
+  } catch (e) {}
 }
 
 async function saveSessionNow() {
@@ -1159,6 +1096,10 @@ async function saveSessionNow() {
     const o = { path: t.path, name: t.name, viewMode: t.viewMode };
     if (isDirty(t) && t.el.ta.value.length < 512000) o.draft = t.el.ta.value;
     if (!t.path && isDirty(t)) o.content = t.el.ta.value;
+    if (state.rememberPos) {
+      o.pos = t.el.ta.selectionStart;
+      o.scroll = t.el.ta.scrollTop;
+    }
     return o;
   });
   state.sessionSaved = true;
@@ -1166,6 +1107,48 @@ async function saveSessionNow() {
 }
 
 const saveSession = debounce(saveSessionNow, 500);
+
+/* Позицию курсора и прокрутку храним в двух слайдах: при открытии (второй
+   запуск) берём позицию, которую пользователь оставил в предыдущем запуске. */
+function applyOpenPosition(t, pos, scroll) {
+  if (!state.rememberPos) return;
+  const ta = t.el.ta;
+  const p = Math.min(Math.max(0, pos || 0), ta.value.length);
+  ta.setSelectionRange(p, p);
+  ta.scrollTop = scroll || 0;
+  t.el.pre.scrollTop = ta.scrollTop;
+  updateStatus(t);
+  if (t.viewMode === 'split') requestSync(t);
+}
+
+function stashCursor() {
+  if (!state.rememberPos) return;
+  for (const t of state.tabs) {
+    state.cursorPos[t.path || t.name] = { pos: t.el.ta.selectionStart, scroll: t.el.ta.scrollTop };
+  }
+}
+
+function captureOpenPositions() {
+  if (!state.rememberPos) return;
+  for (const t of state.tabs) {
+    const key = t.path || t.name;
+    const saved = state.cursorPos[key];
+    if (saved) {
+      state.openPos[key] = saved;
+      delete state.cursorPos[key];
+    }
+  }
+}
+
+async function flushPositions() {
+  captureOpenPositions();
+  await savePrefs();
+  await saveSessionNow();
+}
+
+/* Сохраняем курсор перед перезагрузкой вкладки — она происходит значимо
+   реже, чем ввод, и к тому моменту позиция уже активна. */
+window.addEventListener('beforeunload', () => { stashCursor(); captureOpenPositions(); });
 
 /* Возвращает true, если сохранённая сессия существует (даже пустая: вкладки
    были закрыты пользователем и не должны восстанавливаться «сами собой»). */
@@ -1181,15 +1164,17 @@ async function restoreSession() {
         path: st.path,
         name: basename(st.path),
         content: st.draft !== undefined && st.draft !== content ? st.draft : content,
-        viewMode: st.viewMode || 'edit'
+        viewMode: st.viewMode || 'preview'
       });
+      applyOpenPosition(t, st.pos, st.scroll);
       if (st.draft !== undefined && st.draft !== content) {
         t.savedContent = content;
         updateTabUI(t);
       }
     } else if (st.content !== undefined) {
-      const t = newTab({ name: st.name, content: st.content, viewMode: st.viewMode || 'edit' });
+      const t = newTab({ name: st.name, content: st.content, viewMode: st.viewMode || 'preview' });
       t.savedContent = '';   // черновик никуда не сохранён — он «изменён»
+      applyOpenPosition(t, st.pos, st.scroll);
       updateTabUI(t);
     }
   }
@@ -1247,7 +1232,7 @@ function bindDnD() {
         const r = new FileReader();
         r.onload = () => {
           if (MD_EXT.test(f.name)) {
-            newTab({ name: f.name, content: String(r.result) });
+            newTab({ name: f.name, content: String(r.result), viewMode: 'preview' });
             opened++;
           }
           res();
@@ -1277,6 +1262,9 @@ async function onWindowClose() {
       }
     }
   } catch (e) { /* в самом крайнем случае — просто выходим */ }
+  stashCursor();
+  captureOpenPositions();
+  try { await rememberWindowState(); await savePrefs(); } catch (e) {}
   try { await saveSessionNow(); } catch (e) {}
   try { await NL.app.exit(); }
   catch (e) { try { await NL.app.killProcess(); } catch (e2) {} }
@@ -1464,6 +1452,10 @@ async function init() {
     if (prefs.zoom >= 12 && prefs.zoom <= 24) state.zoom = prefs.zoom;
     state.autosave = !!prefs.autosave;
     state.welcomeShown = !!prefs.welcomeShown;
+    state.rememberPos = !!prefs.rememberPos;
+    state.restorePos = !!prefs.rememberPos;
+    if (prefs.win && typeof prefs.win === 'object') state.win = prefs.win;
+    if (prefs.openPos && typeof prefs.openPos === 'object') state.openPos = prefs.openPos;
     if (Array.isArray(prefs.recents)) state.recents = prefs.recents;
   }
   applyTheme();
@@ -1473,9 +1465,15 @@ async function init() {
   bindKeys();
   bindDnD();
 
+  await restoreWindowState();
+
 
   const launchFiles = getLaunchFiles();
   const hadSession = launchFiles.length ? false : await restoreSession();
+  /* Кэш позиций живёт только внутри текущего запуска: если пользователь
+     закрыл вкладку, старая позиция больше не должна всплывать. */
+  state.openPos = state.rememberPos ? Object.assign({}, state.openPos) : {};
+  state.cursorPos = {};
   for (const p of launchFiles) await loadFile(p);
   /* Приветствие — только при самом первом запуске.
      Если пользователь закрыл все вкладки, приложение открывается пустым. */
@@ -1485,7 +1483,15 @@ async function init() {
     savePrefs();
   }
 
+  for (const t of state.tabs) {
+    const saved = state.openPos[t.path || t.name];
+    applyOpenPosition(t, saved && saved.pos, saved && saved.scroll);
+  }
+  state.openPos = {};
+  state.cursorPos = {};
+
   showWindow();
+  if (NATIVE) setInterval(rememberWindowState, 2000);
 }
 
 document.addEventListener('DOMContentLoaded', init);
