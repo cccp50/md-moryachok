@@ -1,0 +1,64 @@
+{
+  "$schema": "https://raw.githubusercontent.com/neutralinojs/neutralinojs/main/schemas/neutralino.config.schema.json",
+  "applicationId": "ru.moryachok.app",
+  "version": "1.1.0",
+  "applicationName": "Морячок",
+  "description": "Уютный блокнот для Markdown",
+  "author": "Морячок",
+  "copyright": "Copyright © 2026 Морячок",
+  "defaultMode": "window",
+  "port": 0,
+  "documentRoot": "/resources/",
+  "url": "/",
+  "enableServer": true,
+  "enableNativeAPI": true,
+  "tokenSecurity": "one-time",
+  "tryFallbackModes": true,
+  "dataLocation": "system",
+  "storageLocation": "system",
+  "logging": {
+    "enabled": false,
+    "writeToLogFile": false
+  },
+  "nativeAllowList": [
+    "app.*",
+    "os.*",
+    "window.*",
+    "events.*",
+    "filesystem.*",
+    "storage.*",
+    "clipboard.*",
+    "debug.log"
+  ],
+    "modes": {
+    "window": {
+      "title": "Морячок",
+      "width": 1000,
+      "height": 640,
+      "minWidth": 420,
+      "minHeight": 320,
+      "center": true,
+      "fullScreen": false,
+      "alwaysOnTop": false,
+      "icon": "/resources/icons/appIcon.png",
+      "enableInspector": false,
+      "borderless": false,
+      "maximize": false,
+      "hidden": true,
+      "resizable": true,
+      "useLogicalPixels": true,
+      "exitProcessOnClose": false,
+      "useSavedState": false,
+      "emitDropEvents": true,
+      "newWindowPolicy": "browser"
+    }
+  },
+  "cli": {
+    "binaryName": "moryachok",
+    "resourcesPath": "/resources/",
+    "extensionsPath": "/extensions/",
+    "clientLibrary": "/resources/js/neutralino.js",
+    "binaryVersion": "6.11.0",
+    "clientVersion": "6.11.0"
+  }
+}

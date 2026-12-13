@@ -1,0 +1,15 @@
+{
+  "name": "moryachok",
+  "version": "1.1.0",
+  "description": "Морячок — уютный блокнот для Markdown (Windows, Neutralino.js)",
+  "private": true,
+  "scripts": {
+    "dev": "neu run",
+    "update": "neu update",
+    "build": "neu build --embed-resources",
+    "build:bundle": "neu build"
+  },
+  "devDependencies": {
+    "@neutralinojs/neu": "^11.8.0"
+  }
+}

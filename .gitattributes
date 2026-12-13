@@ -1,0 +1,14 @@
+* text=auto eol=lf
+
+*.js    text
+*.css   text
+*.html  text
+*.json  text
+*.md    text
+*.txt   text
+*.svg   text
+*.py    text eol=crlf
+
+*.png   binary
+*.ico   binary
+*.exe   binary

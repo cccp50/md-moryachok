@@ -1,0 +1,20 @@
+# зависимости
+node_modules/
+package-lock.json.bak
+npm-debug.log*
+
+# бинарники Neutralino (скачиваются командой `npm run update`)
+bin/
+
+# результаты сборки
+dist/
+*.neu
+
+# локальные черновики и артефакты
+.tmp/
+*.log
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/

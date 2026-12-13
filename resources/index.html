@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="day">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Морячок</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app" class="app">
+
+  <!-- ================= ВЕРХ: вкладки ================= -->
+  <header class="topbar">
+    <div class="tabs" id="tabs" role="tablist"></div>
+    <button class="tab-new" id="btnNewTab">
+      <svg viewBox="0 0 20 20" width="15" height="15"><path d="M10 4v12M4 10h12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
+    </button>
+  </header>
+
+  <!-- ================= ПАНЕЛЬ ИНСТРУМЕНТОВ ================= -->
+  <div class="toolbar">
+    <div class="tgroup">
+      <button id="btnNew" class="tbtn">
+        <svg viewBox="0 0 20 20"><path d="M4.5 1.5h7l4 4v13h-11z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M11 1.5v4.5h4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M10 9.5v5M7.5 12h5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      </button>
+      <button id="btnOpen" class="tbtn">
+        <svg viewBox="0 0 20 20"><path d="M2.5 5.5V16a1 1 0 001 1h13a1 1 0 001-1V8a1 1 0 00-1-1h-7l-2-2.5H3.5a1 1 0 00-1 1z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+      </button>
+      <button id="btnSave" class="tbtn">
+        <svg viewBox="0 0 20 20"><path d="M3.5 3.5h10l3 3v10h-13z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M6.5 3.5v4h7v-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><rect x="6.5" y="10.5" width="7" height="6" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+      </button>
+    </div>
+    <div class="tsep"></div>
+    <div class="tgroup segmented" id="viewMode">
+      <button data-mode="edit" class="sbtn">
+        <svg viewBox="0 0 20 20"><path d="M3 3.5h14v13H3z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3 6.5h14" stroke="currentColor" stroke-width="2"/></svg><span>Правка</span>
+      </button>
+      <button data-mode="split" class="sbtn">
+        <svg viewBox="0 0 20 20"><rect x="3" y="3.5" width="14" height="13" fill="none" stroke="currentColor" stroke-width="2"/><path d="M10 3.5v13" stroke="currentColor" stroke-width="2"/></svg><span>Сплит</span>
+      </button>
+      <button data-mode="preview" class="sbtn">
+        <svg viewBox="0 0 20 20"><path d="M2.5 10s3-5 7.5-5 7.5 5 7.5 5-3 5-7.5 5-7.5-5-7.5-5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="10" cy="10" r="2.2" fill="none" stroke="currentColor" stroke-width="2"/></svg><span>Вид</span>
+      </button>
+    </div>
+    <div class="tsep"></div>
+    <div class="tgroup">
+      <button id="btnFind" class="tbtn">
+        <svg viewBox="0 0 20 20"><circle cx="9" cy="9" r="5.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M13 13l4.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      </button>
+      <button id="btnFullscreenToolbar" class="tbtn" aria-label="Переключить полноэкранный режим" title="В оконный режим">
+        <svg id="iconRestore2" viewBox="0 0 20 20" style="display:none"><path d="M7 3h10v10h-3M3 7h10v10H3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+        <svg id="iconFullscreen2" viewBox="0 0 20 20"><path d="M3 7V3h4M17 13v4h-4M17 7V3h-4M3 13v4h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <button id="btnTheme" class="tbtn">
+        <svg id="iconSun" viewBox="0 0 20 20"><circle cx="10" cy="10" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M10 1.5v2.3M10 16.2v2.3M1.5 10h2.3M16.2 10h2.3M3.9 3.9l1.7 1.7M14.4 14.4l1.7 1.7M16.1 3.9l-1.7 1.7M5.6 14.4l-1.7 1.7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <svg id="iconMoon" viewBox="0 0 20 20" style="display:none"><path d="M7 13.5a3 3 0 016 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M3 13.5h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M10 8V5.6M5.3 9.8L3.7 8.2M14.7 9.8l1.6-1.6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      </button>
+      <button id="btnMenu" class="tbtn">
+        <svg viewBox="0 0 20 20"><circle cx="10" cy="4.3" r="1.7" fill="currentColor"/><circle cx="10" cy="10" r="1.7" fill="currentColor"/><circle cx="10" cy="15.7" r="1.7" fill="currentColor"/></svg>
+      </button>
+    </div>
+    <div class="tspace"></div>
+    <div class="flot"></div>
+  </div>
+
+  <!-- ================= РАБОЧАЯ ОБЛАСТЬ ================= -->
+  <main class="workspace" id="workspace">
+    <!-- пустое состояние -->
+    <div class="empty" id="emptyState">
+      <div class="mascot-wrap">
+        <svg class="mascot" viewBox="0 0 140 132" width="150" height="141" aria-hidden="true">
+          <path class="sparkle s1" d="M22,21 L23.7,25.7 L28.7,25.9 L24.7,28.9 L26.1,33.7 L22,30.8 L17.9,33.7 L19.3,28.9 L15.3,25.9 L20.3,25.7 Z" fill="#D95560"/>
+          <path class="sparkle s2" d="M118 40l1.8 4.6 4.6 1.8-4.6 1.8-1.8 4.6-1.8-4.6-4.6-1.8 4.6-1.8z" fill="#E5A63C"/>
+          <path class="sparkle s3" d="M112 8l1.5 4 4 1.5-4 1.5-1.5 4-1.5-4-4-1.5 4-1.5z" fill="#E5A63C"/>
+          <path d="M37 45 Q30 59 33 73 L39 74.5 Q37 60 43 47 Z" fill="#20386F" stroke="#2A241B" stroke-width="2.5" stroke-linejoin="round"/>
+          <path d="M103 45 Q110 59 107 73 L101 74.5 Q103 60 97 47 Z" fill="#20386F" stroke="#2A241B" stroke-width="2.5" stroke-linejoin="round"/>
+          <path d="M33 72 L39 73.5 L37.5 80 Z" fill="#E5A63C" stroke="#2A241B" stroke-width="1.8" stroke-linejoin="round"/>
+          <path d="M107 72 L101 73.5 L102.5 80 Z" fill="#E5A63C" stroke="#2A241B" stroke-width="1.8" stroke-linejoin="round"/>
+          <path d="M34 98 L70 90 L106 98 L100 124 L40 124 Z" fill="#F7F1E1" stroke="#2A241B" stroke-width="3" stroke-linejoin="round"/>
+          <clipPath id="telnyaBig"><path d="M34 98 L70 90 L106 98 L100 124 L40 124 Z"/></clipPath>
+          <g clip-path="url(#telnyaBig)">
+            <rect x="30" y="103" width="80" height="5" fill="#20386F"/>
+            <rect x="30" y="111" width="80" height="5" fill="#20386F"/>
+            <rect x="30" y="119" width="80" height="5" fill="#20386F"/>
+          </g>
+          <path d="M46 90 L94 90 L84 112 L56 112 Z" fill="#20386F" stroke="#2A241B" stroke-width="2.5" stroke-linejoin="round"/>
+          <path d="M50 94 L88 94" stroke="#F7F1E1" stroke-width="2.2"/>
+          <path d="M53 99 L85 99" stroke="#F7F1E1" stroke-width="2.2"/>
+          <path d="M56 104 L82 104" stroke="#F7F1E1" stroke-width="2.2"/>
+          <circle cx="70" cy="66" r="27" fill="#FFE3C8" stroke="#2A241B" stroke-width="3"/>
+          <g class="mascot-eyes">
+            <ellipse cx="61" cy="66" rx="4" ry="5.5" fill="#2A241B"/>
+            <ellipse cx="79" cy="66" rx="4" ry="5.5" fill="#2A241B"/>
+            <circle cx="62.6" cy="64" r="1.5" fill="#fff"/>
+            <circle cx="80.6" cy="64" r="1.5" fill="#fff"/>
+          </g>
+          <ellipse cx="52.5" cy="74" rx="4.5" ry="2.6" fill="#F2A7B8" opacity=".9"/>
+          <ellipse cx="87.5" cy="74" rx="4.5" ry="2.6" fill="#F2A7B8" opacity=".9"/>
+          <path d="M64 75 Q70 81 76 75" fill="none" stroke="#2A241B" stroke-width="2.5" stroke-linecap="round"/>
+          <g>
+            <ellipse cx="70" cy="37" rx="37" ry="16" fill="#F7F1E1" stroke="#2A241B" stroke-width="3"/>
+            <path d="M35 40 Q70 53 105 40 L105 45.5 Q70 58.5 35 45.5 Z" fill="#20386F" stroke="#2A241B" stroke-width="2.5" stroke-linejoin="round"/>
+            <path d="M49 46.5 L57 48" stroke="#E5A63C" stroke-width="2" stroke-linecap="round"/>
+            <path d="M83 48 L91 46.5" stroke="#E5A63C" stroke-width="2" stroke-linecap="round"/>
+            <path d="M70,42 L72.1,47.1 L77.6,47.5 L73.4,51.1 L74.7,56.5 L70,53.6 L65.3,56.5 L66.6,51.1 L62.4,47.5 L67.9,47.1 Z" fill="#C6383F" stroke="#2A241B" stroke-width="1.4" stroke-linejoin="round"/>
+          </g>
+        </svg>
+      </div>
+      <h2 class="empty-title">Палуба чиста, товарищ!</h2>
+      <p class="empty-sub">Откройте .md-файл, создайте новый — или просто перетащите файл в окно. Семь футов под килем!</p>
+      <div class="empty-actions">
+        <button class="btn btn-primary" id="emptyOpen">Открыть файл…</button>
+        <button class="btn" id="emptyNew">Новый файл</button>
+      </div>
+    </div>
+
+    <!-- ================= ПОИСК ================= -->
+    <div class="findbar" id="findbar">
+    <input id="findInput" type="text" placeholder="Найти…" spellcheck="false">
+    <button id="findCase" class="fbtn">Aa</button>
+    <span class="find-count" id="findCount">—</span>
+    <button id="findPrev" class="fbtn">
+      <svg viewBox="0 0 20 20" width="13" height="13"><path d="M10 15V5M5.5 9.5L10 5l4.5 4.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+    <button id="findNextBtn" class="fbtn">
+      <svg viewBox="0 0 20 20" width="13" height="13"><path d="M10 5v10M5.5 10.5L10 15l4.5-4.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+    <button id="findClose" class="fbtn">
+      <svg viewBox="0 0 20 20" width="12" height="12"><path d="M4.5 4.5l11 11M15.5 4.5l-11 11" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+    </button>
+    </div>
+  </main>
+
+  <!-- ================= СТРОКА СОСТОЯНИЯ ================= -->
+  <footer class="statusbar">
+    <span class="st-item" id="stPos">Стр 1 · Кол 1</span>
+    <span class="st-sep"></span>
+    <span class="st-item" id="stCount">0 слов · 0 знаков</span>
+    <span class="st-sep"></span>
+    <span class="st-item st-save" id="stSave">—</span>
+    <span class="st-space"></span>
+    <span class="st-item st-demo" id="stDemo" hidden>демо</span>
+    <span class="st-item st-path" id="stPath">нет файла</span>
+    <span class="st-sep"></span>
+    <span class="st-flot"></span>
+    <span class="mascot-mini" id="mascotMini">
+      <svg viewBox="0 0 140 132" aria-hidden="true">
+        <path d="M37 45 Q30 59 33 73 L39 74.5 Q37 60 43 47 Z" fill="#20386F" stroke="#2A241B" stroke-width="3.5"/>
+        <path d="M103 45 Q110 59 107 73 L101 74.5 Q103 60 97 47 Z" fill="#20386F" stroke="#2A241B" stroke-width="3.5"/>
+        <path d="M34 98 L70 90 L106 98 L100 124 L40 124 Z" fill="#F7F1E1" stroke="#2A241B" stroke-width="4"/>
+        <clipPath id="telnyaMini"><path d="M34 98 L70 90 L106 98 L100 124 L40 124 Z"/></clipPath>
+        <g clip-path="url(#telnyaMini)">
+          <rect x="30" y="104" width="80" height="6" fill="#20386F"/>
+          <rect x="30" y="115" width="80" height="6" fill="#20386F"/>
+        </g>
+        <path d="M46 90 L94 90 L84 112 L56 112 Z" fill="#20386F" stroke="#2A241B" stroke-width="3.5"/>
+        <path d="M50 95 L88 95" stroke="#F7F1E1" stroke-width="2.5"/>
+        <path d="M55 102 L85 102" stroke="#F7F1E1" stroke-width="2.5"/>
+        <circle cx="70" cy="66" r="27" fill="#FFE3C8" stroke="#2A241B" stroke-width="4"/>
+        <g class="mascot-eyes"><ellipse cx="61" cy="66" rx="4" ry="5.5" fill="#2A241B"/><ellipse cx="79" cy="66" rx="4" ry="5.5" fill="#2A241B"/></g>
+        <ellipse cx="52.5" cy="74" rx="4.5" ry="2.6" fill="#F2A7B8"/><ellipse cx="87.5" cy="74" rx="4.5" ry="2.6" fill="#F2A7B8"/>
+        <path d="M64 75 Q70 81 76 75" fill="none" stroke="#2A241B" stroke-width="3" stroke-linecap="round"/>
+        <ellipse cx="70" cy="37" rx="37" ry="16" fill="#F7F1E1" stroke="#2A241B" stroke-width="4"/>
+        <path d="M35 40 Q70 53 105 40 L105 45.5 Q70 58.5 35 45.5 Z" fill="#20386F" stroke="#2A241B" stroke-width="3.5"/>
+        <path d="M70,42 L72.1,47.1 L77.6,47.5 L73.4,51.1 L74.7,56.5 L70,53.6 L65.3,56.5 L66.6,51.1 L62.4,47.5 L67.9,47.1 Z" fill="#C6383F"/>
+      </svg>
+    </span>
+  </footer>
+</div>
+
+<!-- ================= МОДАЛЬНОЕ ОКНО ================= -->
+<div class="overlay" id="overlay" hidden>
+  <div class="modal" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <svg viewBox="0 0 8 8" width="16" height="16" aria-hidden="true"><path d="M6,3L6,1L7,1L7,3L8,3L6.5,6L5,3M0,6L0,1L1,1L2.5,2L4,1L5,1L5,6L4,6L4,3L2.5,4L1,3L1,6"></path></svg>
+      <span id="modalTitle">Заголовок</span>
+    </div>
+    <div class="modal-body" id="modalBody"></div>
+    <div class="modal-actions" id="modalActions"></div>
+  </div>
+</div>
+
+<!-- ================= КОНТЕКСТНОЕ МЕНЮ ================= -->
+<div class="menu" id="menu" hidden></div>
+
+<!-- ================= ТОСТЫ ================= -->
+<div class="toasts" id="toasts"></div>
+
+<!-- ================= ПОДСКАЗКА ПРИ ПЕРЕТАСКИВАНИИ ================= -->
+<div class="drop-hint" id="dropHint"><span>Отпустите — и файл выйдет на курс</span></div>
+
+<script src="js/neutralino.js"></script>
+<script src="js/md.js"></script>
+<script src="js/highlight.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>

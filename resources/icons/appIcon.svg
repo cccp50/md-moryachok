@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="pad" x1="0" y1="0" x2="0.35" y2="1">
+      <stop offset="0" stop-color="#69D6FF"/>
+      <stop offset="0.45" stop-color="#27B8F5"/>
+      <stop offset="1" stop-color="#087FD4"/>
+    </linearGradient>
+    <linearGradient id="letter" x1="0" y1="0" x2="0.2" y2="1">
+      <stop offset="0" stop-color="#FFFDF3"/>
+      <stop offset="1" stop-color="#F3E6CB"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="170%">
+      <feDropShadow dx="0" dy="12" stdDeviation="18" flood-color="#075CA8" flood-opacity="0.22"/>
+    </filter>
+  </defs>
+
+  <!-- Windows 11 Fluent-style rounded square "pillow" -->
+  <rect x="32" y="32" width="448" height="448" rx="112" fill="url(#pad)" filter="url(#shadow)"/>
+  <!-- Glossy top and soft bottom depth -->
+  <path d="M144 32H368c62 0 112 50 112 112v18c-32-52-96-86-168-86S120 114 88 162v-18c0-62 50-112 56-112Z" fill="#FFFFFF" opacity="0.13"/>
+  <path d="M32 368v32c0 62 50 112 112 112h224c62 0 112-50 112-112v-32c-28 44-80 72-224 72s-196-28-224-72Z" fill="#064F9B" opacity="0.12"/>
+  <rect x="36" y="36" width="440" height="440" rx="108" fill="none" stroke="#FFFFFF" stroke-opacity="0.30" stroke-width="4"/>
+
+  <!-- White-cream M, drawn as a solid geometric glyph -->
+  <path d="M106 356V156h50l100 102 100-102h50v200h-60V238L286 312h-60l-60-74v118z" fill="url(#letter)"/>
+</svg>
