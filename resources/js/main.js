@@ -769,6 +769,100 @@ function updateFindCount() {
   $('#findCase').classList.toggle('active', state.find.caseSensitive);
 }
 
+/* Прокрутка textarea к совпадению. setSelectionRange сам не двигает viewport,
+   поэтому измеряем позицию символа в таком же зеркале и центрируем её. */
+function revealEditorMatch(ta, start) {
+  if (!ta || !ta.clientHeight || !ta.offsetParent) return;
+  const cs = getComputedStyle(ta);
+  const mirror = document.createElement('div');
+  const props = [
+    'fontFamily', 'fontSize', 'fontStyle', 'fontWeight', 'fontVariant',
+    'letterSpacing', 'wordSpacing', 'lineHeight', 'textTransform', 'textIndent',
+    'whiteSpace', 'overflowWrap', 'wordBreak', 'tabSize', 'direction',
+    'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft'
+  ];
+  for (const p of props) mirror.style[p] = cs[p];
+  mirror.style.cssText += 'position:absolute;top:0;left:0;overflow:hidden;' +
+    'visibility:hidden;pointer-events:none;box-sizing:border-box;';
+  mirror.style.width = ta.clientWidth + 'px';
+  mirror.textContent = ta.value.slice(0, start);
+  const marker = document.createElement('span');
+  marker.textContent = '\u200b';
+  mirror.appendChild(marker);
+  ta.parentElement.appendChild(mirror);
+
+  let target;
+  try {
+    const lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.2 || 20;
+    target = marker.offsetTop + lh / 2 - ta.clientHeight / 2;
+  } finally {
+    mirror.remove();
+  }
+  const max = Math.max(0, ta.scrollHeight - ta.clientHeight);
+  ta.scrollTop = Math.min(max, Math.max(0, target));
+}
+
+/* Позиция символа в текстовых узлах предпросмотра */
+function previewPoint(parts, offset) {
+  if (!parts.length) return null;
+  for (const p of parts) {
+    if (offset <= p.start + p.len) {
+      return { node: p.node, offset: Math.max(0, Math.min(p.len, offset - p.start)) };
+    }
+  }
+  const last = parts[parts.length - 1];
+  return { node: last.node, offset: last.len };
+}
+
+/* В предпросмотре нет привязки к исходнику: берём тот же по счёту
+   фрагмент в видимом тексте. Если разметка его съела — скроллим
+   пропорционально позиции в исходнике. */
+function revealPreviewMatch(tab, start) {
+  const pw = tab.el.pw, body = tab.el.preview;
+  const q = findInput.value;
+  if (!pw || !body || !q || !pw.clientHeight || pw.offsetParent === null) return;
+
+  const parts = [];
+  let text = '';
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+  let node;
+  while ((node = walker.nextNode())) {
+    if (!node.nodeValue) continue;
+    parts.push({ node, start: text.length, len: node.nodeValue.length });
+    text += node.nodeValue;
+  }
+
+  const needle = state.find.caseSensitive ? q : q.toLowerCase();
+  const hay = state.find.caseSensitive ? text : text.toLowerCase();
+  const ordinal = Math.max(1, state.find.matches.indexOf(start) + 1);
+  let pos = -1, from = 0;
+  for (let i = 0; i < ordinal; i++) {
+    pos = hay.indexOf(needle, from);
+    if (pos === -1) break;
+    from = pos + Math.max(1, needle.length);
+  }
+
+  if (pos === -1) {
+    const max = Math.max(0, pw.scrollHeight - pw.clientHeight);
+    pw.scrollTop = (start / Math.max(1, tab.el.ta.value.length)) * max;
+    return;
+  }
+
+  const a = previewPoint(parts, pos);
+  const b = previewPoint(parts, pos + needle.length);
+  if (!a || !b) return;
+  const range = document.createRange();
+  range.setStart(a.node, a.offset);
+  range.setEnd(b.node, b.offset);
+
+  const rect = range.getClientRects()[0] || range.startContainer.parentElement.getBoundingClientRect();
+  const box = pw.getBoundingClientRect();
+  pw.scrollTop += rect.top - box.top - Math.max(12, (pw.clientHeight - rect.height) / 2);
+
+  const sel = window.getSelection();
+  if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+}
+
 function findNext(dir) {
   const t = activeTab();
   if (!t || !state.find.open) return;
@@ -791,6 +885,17 @@ function findNext(dir) {
   ta.blur();
   ta.focus();
   ta.setSelectionRange(s, e);
+  updateStatus(t);
+  revealEditorMatch(ta, s);
+  t.el.pre.scrollTop = ta.scrollTop;
+  t.el.pre.scrollLeft = ta.scrollLeft;
+  if (t.viewMode === 'split') {
+    requestSync(t);
+    // синхронизация сплита идёт в rAF — прокрутка к совпадению должна быть после неё
+    requestAnimationFrame(() => revealPreviewMatch(t, s));
+  } else if (t.viewMode === 'preview') {
+    revealPreviewMatch(t, s);
+  }
   updateFindCount();
   findInput.focus();
 }
