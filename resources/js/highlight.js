@@ -17,11 +17,11 @@ function inlineHl(escaped) {
   const keep = html => { stash.push(html); return '\x00' + (stash.length - 1) + '\x00'; };
   let t = escaped;
 
-  // код-спаны прячем первыми
+  // код-спаны прячем первыми (маркеры и пробелы сохраняем один в один)
   t = t.replace(/(``+)([\s\S]*?)\1/g, (m, f, c) =>
-    keep('<span class="hl-code">' + c.trim() + '</span>'));
+    keep('<span class="hl-code">' + f + c + f + '</span>'));
   t = t.replace(/`([^`\n]+)`/g, (m, c) =>
-    keep('<span class="hl-code">' + c + '</span>'));
+    keep('<span class="hl-code">`' + c + '`</span>'));
 
   // картинки и ссылки
   t = t.replace(/(!?)\[([^\]]*)\]\(([^)\s]*)\)/g, (m, bang, txt, url) => {
@@ -31,9 +31,10 @@ function inlineHl(escaped) {
       '<span class="hl-url">(' + url + ')</span>');
   });
 
-  // выделения
-  t = t.replace(/\*\*\*([^*\n]+)\*\*\*/g, '<span class="hl-bold">$1</span>');
-  t = t.replace(/\*\*([^*\n]+?)\*\*/g, '<span class="hl-bold">$1</span>');
+  // выделения (звёздочки оставляем в тексте — слой подсветки обязан
+  // совпадать с textarea посимвольно, иначе выделение «съезжает»)
+  t = t.replace(/\*\*\*([^*\n]+)\*\*\*/g, '<span class="hl-bold">***$1***</span>');
+  t = t.replace(/\*\*([^*\n]+?)\*\*/g, '<span class="hl-bold">**$1**</span>');
   t = t.replace(/(^|[^\w*])\*([^*\n]+?)\*(?!\w)/g, '$1<span class="hl-em">*$2*</span>');
   t = t.replace(/~~([^~\n]+)~~/g, '<span class="hl-strike">~~$1~~</span>');
   t = t.replace(/==([^=\n]+)==/g, '<span class="hl-em">==$1==</span>');

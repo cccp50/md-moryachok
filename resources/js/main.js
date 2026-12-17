@@ -87,6 +87,28 @@ function joinPath(dir, rel) {
   return parts.join(sep) || rel;
 }
 
+/* textarea всегда отдаёт переводы строк как \n, поэтому содержимое файла
+   для сравнения с ним и для редактирования нужно нормализовать.
+   Исходные переводы строк и BOM запоминаем, чтобы вернуть при сохранении. */
+function detectEol(s) {
+  s = String(s == null ? '' : s);
+  if (s.includes('\r\n')) return '\r\n';
+  if (s.includes('\r')) return '\r';
+  return '\n';
+}
+
+function normalizeText(s) {
+  return String(s == null ? '' : s)
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n?/g, '\n');
+}
+
+function applyEol(text, eol) {
+  if (eol === '\r\n') return text.replace(/\n/g, '\r\n');
+  if (eol === '\r') return text.replace(/\n/g, '\r');
+  return text;
+}
+
 function debounce(fn, ms) {
   let t = null;
   return function (...a) {
@@ -225,18 +247,23 @@ const WELCOME = [
    ============================================================ */
 function newTab(opts) {
   opts = opts || {};
+  const raw = opts.content !== undefined ? opts.content : '';
+  const content = normalizeText(raw);
   const tab = {
     id: 't' + (state.seq++),
     path: opts.path || null,
     name: opts.name || ('новый-' + (state.seq - 1) + '.md'),
-    savedContent: opts.content !== undefined ? opts.content : '',
-    viewMode: opts.viewMode || 'preview'
+    savedContent: content,
+    viewMode: opts.viewMode || 'preview',
+    eol: opts.eol || detectEol(raw),
+    bom: opts.bom !== undefined ? !!opts.bom : /^\uFEFF/.test(String(raw))
   };
   buildPane(tab);
-  tab.el.ta.value = opts.content !== undefined ? opts.content : '';
-  tab.el.hl.innerHTML = window.HL.highlight(tab.el.ta.value);
+  tab.el.ta.value = content;
+  tab.el.hl.innerHTML = window.HL.highlight(content);
   buildTabButton(tab);
   state.tabs.push(tab);
+  syncEditorMetrics(tab);
   activateTab(tab.id);
   return tab;
 }
@@ -283,7 +310,7 @@ function activateTab(id) {
   });
   document.getElementById('app').classList.add('has-tabs');
   syncModeButtons(t.viewMode);
-  t.el.pre.scrollTop = t.el.ta.scrollTop;   // слои подсветки не расходятся
+  syncEditorMetrics(t);                     // слои подсветки не расходятся
   updateTabUI(t);
   renderPreview(t);
   updateStatus(t);
@@ -375,6 +402,18 @@ function buildPane(tab) {
   ta.addEventListener('keydown', e => onEditorKey(e, tab));
 }
 
+/* Слой подсветки должен иметь ту же ширину текста, что и textarea.
+   У textarea вертикальный скроллбар отнимает часть ширины, поэтому
+   подгоняем ширину <pre> под clientWidth textarea, а не гадаем отступом. */
+function syncEditorMetrics(tab) {
+  if (!tab || !tab.el) return;
+  const ta = tab.el.ta, pre = tab.el.pre;
+  if (!ta || !pre) return;
+  if (ta.clientWidth > 0) pre.style.width = ta.clientWidth + 'px';
+  pre.scrollTop = ta.scrollTop;
+  pre.scrollLeft = ta.scrollLeft;
+}
+
 /* умное продолжение списков и цитат, Tab-отступы */
 function onEditorKey(e, tab) {
   const ta = e.target;
@@ -458,6 +497,8 @@ function scheduleHl(tab) {
     tab.el.hl.innerHTML = v.length > 200000
       ? window.MD.esc(v) + '\n'
       : window.HL.highlight(v);
+    tab.el.pre.scrollTop = tab.el.ta.scrollTop;
+    tab.el.pre.scrollLeft = tab.el.ta.scrollLeft;
   });
 }
 
@@ -624,7 +665,8 @@ async function saveTab(tab, asNew) {
     tab.name = basename(p);
   }
   try {
-    await NL.filesystem.writeFile(tab.path, tab.el.ta.value);
+    const text = (tab.bom ? '\uFEFF' : '') + applyEol(tab.el.ta.value, tab.eol);
+    await NL.filesystem.writeFile(tab.path, text);
   } catch (e) {
     toast('Не удалось сохранить файл', 'err');
     return false;
@@ -671,6 +713,7 @@ function setMode(tab, mode) {
   tab.viewMode = mode;
   tab.el.pane.className = 'pane mode-' + mode + (tab.id === state.active ? ' active' : '');
   syncModeButtons(mode);
+  syncEditorMetrics(tab);
   if (mode !== 'edit') renderPreview(tab, true);
   if (mode === 'split') requestSync(tab);
   if (mode !== 'preview') tab.el.ta.focus();
@@ -1263,21 +1306,30 @@ async function restoreSession() {
   if (!s || !Array.isArray(s.tabs)) return false;
   for (const st of s.tabs) {
     if (st.path) {
-      let content;
-      try { content = await NL.filesystem.readFile(st.path); } catch (e) { continue; }
+      let raw;
+      try { raw = await NL.filesystem.readFile(st.path); } catch (e) { continue; }
+      const disk = normalizeText(raw);
+      const draft = st.draft !== undefined ? normalizeText(st.draft) : undefined;
+      const hasDraft = draft !== undefined && draft !== disk;
       const t = newTab({
         path: st.path,
         name: basename(st.path),
-        content: st.draft !== undefined && st.draft !== content ? st.draft : content,
+        content: hasDraft ? draft : disk,
+        eol: detectEol(raw),
+        bom: /^\uFEFF/.test(String(raw)),
         viewMode: st.viewMode || 'preview'
       });
       applyOpenPosition(t, st.pos, st.scroll);
-      if (st.draft !== undefined && st.draft !== content) {
-        t.savedContent = content;
+      if (hasDraft) {
+        t.savedContent = disk;
         updateTabUI(t);
       }
     } else if (st.content !== undefined) {
-      const t = newTab({ name: st.name, content: st.content, viewMode: st.viewMode || 'preview' });
+      const t = newTab({
+        name: st.name,
+        content: normalizeText(st.content),
+        viewMode: st.viewMode || 'preview'
+      });
       t.savedContent = '';   // черновик никуда не сохранён — он «изменён»
       applyOpenPosition(t, st.pos, st.scroll);
       updateTabUI(t);
@@ -1472,6 +1524,11 @@ function bindUI() {
     applyZoom();
     savePrefsDebounced();
   }, { passive: false });
+
+  /* ширина панелей меняется — слой подсветки подстраиваем под textarea */
+  window.addEventListener('resize', () => {
+    state.tabs.forEach(syncEditorMetrics);
+  });
 
   /* выделение в редакторе — обновляем позицию */
   document.addEventListener('selectionchange', () => {

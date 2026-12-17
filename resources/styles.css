@@ -322,7 +322,6 @@ html[data-theme="night"] .workspace {
   z-index: 1;
   color: var(--ink);
   pointer-events: none;
-  padding-right: calc(26px + 14px); /* место под скроллбар textarea */
 }
 .hl code { font-family: inherit; font-size: inherit; }
 
@@ -349,7 +348,7 @@ html[data-theme="night"] .workspace {
 .hl-h      { color: var(--navy); background: rgba(37,68,140,.09); }
 html[data-theme="night"] .hl-h { background: rgba(153,166,218,.12); }
 .hl-bold   { color: var(--hl-bold); }
-.hl-em     { color: var(--hl-em); font-style: italic; }
+.hl-em     { color: var(--hl-em); }
 .hl-strike { color: var(--ink-soft); text-decoration: line-through; }
 .hl-code   { background: rgba(229,166,60,.30); border-radius: 3px; color: var(--ink); }
 html[data-theme="night"] .hl-code { background: rgba(228,178,126,.24); }
