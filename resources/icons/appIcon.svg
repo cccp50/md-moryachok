@@ -1,26 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <defs>
-    <linearGradient id="pad" x1="0" y1="0" x2="0.35" y2="1">
-      <stop offset="0" stop-color="#69D6FF"/>
-      <stop offset="0.45" stop-color="#27B8F5"/>
-      <stop offset="1" stop-color="#087FD4"/>
-    </linearGradient>
-    <linearGradient id="letter" x1="0" y1="0" x2="0.2" y2="1">
-      <stop offset="0" stop-color="#FFFDF3"/>
-      <stop offset="1" stop-color="#F3E6CB"/>
-    </linearGradient>
-    <filter id="shadow" x="-30%" y="-30%" width="160%" height="170%">
-      <feDropShadow dx="0" dy="12" stdDeviation="18" flood-color="#075CA8" flood-opacity="0.22"/>
-    </filter>
-  </defs>
-
-  <!-- Windows 11 Fluent-style rounded square "pillow" -->
-  <rect x="32" y="32" width="448" height="448" rx="112" fill="url(#pad)" filter="url(#shadow)"/>
-  <!-- Glossy top and soft bottom depth -->
-  <path d="M144 32H368c62 0 112 50 112 112v18c-32-52-96-86-168-86S120 114 88 162v-18c0-62 50-112 56-112Z" fill="#FFFFFF" opacity="0.13"/>
-  <path d="M32 368v32c0 62 50 112 112 112h224c62 0 112-50 112-112v-32c-28 44-80 72-224 72s-196-28-224-72Z" fill="#064F9B" opacity="0.12"/>
-  <rect x="36" y="36" width="440" height="440" rx="108" fill="none" stroke="#FFFFFF" stroke-opacity="0.30" stroke-width="4"/>
-
-  <!-- White-cream M, drawn as a solid geometric glyph -->
-  <path d="M106 356V156h50l100 102 100-102h50v200h-60V238L286 312h-60l-60-74v118z" fill="url(#letter)"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="512" height="512">
+<defs><linearGradient id="leg" x1="0" y1="6" x2="0" y2="42" gradientUnits="userSpaceOnUse"><stop stop-color="#29a4ee"/><stop offset="1" stop-color="#0c74d0"/></linearGradient><linearGradient id="fold" x1="0" y1="6" x2="0" y2="34" gradientUnits="userSpaceOnUse"><stop stop-color="#84dcff"/><stop offset="1" stop-color="#28a8f4"/></linearGradient>
+<clipPath id="legs"><path d="M3 8Q3 6 5 6L12 6Q14 6 14 8L14 40Q14 42 12 42L5 42Q3 42 3 40ZM34 8Q34 6 36 6L43 6Q45 6 45 8L45 40Q45 42 43 42L36 42Q34 42 34 40Z"/></clipPath>
+<filter id="blur" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="1.3"/></filter></defs>
+<path d="M3 8Q3 6 5 6L12 6Q14 6 14 8L14 40Q14 42 12 42L5 42Q3 42 3 40ZM34 8Q34 6 36 6L43 6Q45 6 45 8L45 40Q45 42 43 42L36 42Q34 42 34 40Z" fill="url(#leg)"/>
+<g clip-path="url(#legs)"><path d="M3 8Q3 6 5 6L12.5 6Q13.6 6 14.3 6.8L24 17.5L33.7 6.8Q34.4 6 35.5 6L43 6Q45 6 45 8L45 14Q45 15.2 44.2 16L25.6 33.2Q24 34.6 22.4 33.2L3.8 16Q3 15.2 3 14Z" transform="translate(0 1.4)" fill="#033470" opacity=".55" filter="url(#blur)"/></g>
+<path d="M3 8Q3 6 5 6L12.5 6Q13.6 6 14.3 6.8L24 17.5L33.7 6.8Q34.4 6 35.5 6L43 6Q45 6 45 8L45 14Q45 15.2 44.2 16L25.6 33.2Q24 34.6 22.4 33.2L3.8 16Q3 15.2 3 14Z" fill="url(#fold)"/>
 </svg>

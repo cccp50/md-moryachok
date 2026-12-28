@@ -1,9 +1,11 @@
 /* ============================================================
    МОРЯЧОК · main.js — вся логика приложения
-   Вкладки, файлы, поиск, сессия, темы, меню, drag&drop.
+   Вкладки, файлы, поиск и замена, сессия, темы, меню, drag&drop.
    ============================================================ */
 (function () {
 'use strict';
+
+const VERSION = '1.3.0';
 
 /* ============================================================
    0. Neutralino или демо-режим (открыли index.html в браузере)
@@ -17,16 +19,19 @@ function makeDemoNL() {
   let fs = {};
   try { fs = JSON.parse(localStorage.getItem(FSKEY) || '{}'); } catch (e) { fs = {}; }
   const persist = () => { try { localStorage.setItem(FSKEY, JSON.stringify(fs)); } catch (e) {} };
+  /* значение в fs — строка (UTF-8) или { bytes: [...] } */
+  const bytes = p => {
+    if (!(p in fs)) throw new Error('Файл не найден: ' + p);
+    return typeof fs[p] === 'string' ? new TextEncoder().encode(fs[p]) : Uint8Array.from(fs[p].bytes);
+  };
 
   const NL = {
     __demo: true,
     __fs: fs,
     filesystem: {
-      readFile: async p => {
-        if (p in fs) return fs[p];
-        throw new Error('Файл не найден: ' + p);
-      },
-      writeFile: async (p, c) => { fs[p] = String(c); persist(); }
+      readBinaryFile: async p => bytes(p).slice().buffer,
+      writeFile: async (p, c) => { fs[p] = String(c); persist(); },
+      writeBinaryFile: async (p, b) => { fs[p] = { bytes: Array.from(new Uint8Array(b)) }; persist(); }
     },
     storage: {
       setData: async (k, v) => localStorage.setItem('moryachok.' + k, v),
@@ -44,24 +49,28 @@ function makeDemoNL() {
       showSaveDialog: async (t, o) =>
         window.__demoSavePath !== undefined
           ? window.__demoSavePath
-          : window.prompt('(демо-режим) Куда сохранить?', o && o.defaultPath || 'файл.md'),
+          : window.prompt('(демо-режим) Куда сохранить?', (o && o.defaultPath) || 'файл.md'),
       open: u => window.open(u, '_blank')
     },
     clipboard: { writeText: async t => navigator.clipboard && navigator.clipboard.writeText(t) },
     window: { setTitle: t => { document.title = t; } },
-    events: { on: (name, fn) => { (NL.__ev[name] = NL.__ev[name] || []).push(fn); }, __ev: {} },
-    app: { exit: async () => { location.reload(); } },
-    __fire(name, data) { (NL.__ev[name] || []).forEach(f => f({ detail: data })); }
+    events: { on: () => {} },
+    app: { exit: async () => { location.reload(); } }
   };
   return NL;
 }
 
 const NL = NATIVE ? window.Neutralino : makeDemoNL();
+const WINDOWS = NATIVE ? window.NL_OS === 'Windows' : false;
 
 /* ============================================================
    1. Утилиты
    ============================================================ */
 const $ = s => document.querySelector(s);
+const app = $('#app');
+const workspace = $('#workspace');
+const emptyState = $('#emptyState');
+const tabsBar = $('#tabs');
 
 function el(tag, cls, html) {
   const n = document.createElement(tag);
@@ -70,50 +79,54 @@ function el(tag, cls, html) {
   return n;
 }
 
+const esc = s => window.MD.esc(String(s));
 const basename = p => String(p).split(/[\\/]/).pop() || 'файл.md';
 const dirname = p => {
   const j = Math.max(String(p).lastIndexOf('\\'), String(p).lastIndexOf('/'));
-  return j === -1 ? '.' : String(p).slice(0, j);
+  return j === -1 ? '.' : String(p).slice(0, j) || '/';
 };
+/* на Windows один и тот же файл может прийти с разными слэшами и регистром */
+const pathKey = p => WINDOWS ? String(p).replace(/\//g, '\\').toLowerCase() : String(p);
 
+/* склеивает папку файла и относительный путь, не теряя / и \\сервер */
 function joinPath(dir, rel) {
-  if (/^([a-zA-Z]:)?[\\/]/.test(rel) || rel.startsWith('/')) return rel;
+  if (/^([a-zA-Z]:|[\\/])/.test(rel)) return rel;
   const sep = dir.includes('\\') ? '\\' : '/';
-  const parts = dir.split(/[\\/]/).filter(Boolean);
-  rel.split('/').forEach(p => {
+  const lead = (dir.match(/^[\\/]*/) || [''])[0];
+  const parts = dir.slice(lead.length).split(/[\\/]/).filter(Boolean);
+  rel.split(/[\\/]/).forEach(p => {
     if (p === '..') parts.pop();
     else if (p && p !== '.') parts.push(p);
   });
-  return parts.join(sep) || rel;
+  return lead + parts.join(sep);
 }
 
-/* textarea всегда отдаёт переводы строк как \n, поэтому содержимое файла
-   для сравнения с ним и для редактирования нужно нормализовать.
-   Исходные переводы строк и BOM запоминаем, чтобы вернуть при сохранении. */
-function detectEol(s) {
-  s = String(s == null ? '' : s);
-  if (s.includes('\r\n')) return '\r\n';
-  if (s.includes('\r')) return '\r';
-  return '\n';
-}
+const detectEol = s => s.includes('\r\n') ? '\r\n' : s.includes('\r') ? '\r' : '\n';
+const normalizeText = s => String(s == null ? '' : s).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+const applyEol = (text, eol) => eol === '\n' ? text : text.replace(/\n/g, eol);
 
-function normalizeText(s) {
-  return String(s == null ? '' : s)
-    .replace(/^\uFEFF/, '')
-    .replace(/\r\n?/g, '\n');
-}
-
-function applyEol(text, eol) {
-  if (eol === '\r\n') return text.replace(/\n/g, '\r\n');
-  if (eol === '\r') return text.replace(/\n/g, '\r');
-  return text;
-}
-
-function debounce(fn, ms) {
-  let t = null;
-  return function (...a) {
+/* отложенный запуск; maxWait не даёт откладывать бесконечно при непрерывном наборе */
+function debounce(fn, ms, maxWait) {
+  let t = null, first = 0, args = null;
+  const run = () => { clearTimeout(t); t = null; first = 0; fn(...args); };
+  const d = (...a) => {
+    args = a;
+    const now = Date.now();
+    if (!first) first = now;
     clearTimeout(t);
-    t = setTimeout(() => fn.apply(this, a), ms);
+    t = setTimeout(run, maxWait ? Math.max(0, Math.min(ms, first + maxWait - now)) : ms);
+  };
+  d.cancel = () => { clearTimeout(t); t = null; first = 0; };
+  return d;
+}
+
+/* не чаще раза за кадр на каждую вкладку */
+function perFrame(fn) {
+  const pending = new Set();
+  return tab => {
+    if (pending.has(tab)) return;
+    pending.add(tab);
+    requestAnimationFrame(() => { pending.delete(tab); if (!tab.closed) fn(tab); });
   };
 }
 
@@ -129,9 +142,7 @@ function plural(n, one, few, many) {
 function abToBase64(buf) {
   const u = new Uint8Array(buf);
   let s = '';
-  for (let i = 0; i < u.length; i += 0x8000) {
-    s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
-  }
+  for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
   return btoa(s);
 }
 
@@ -139,15 +150,17 @@ const MIME = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
   webp: 'image/webp', svg: 'image/svg+xml', bmp: 'image/bmp', ico: 'image/x-icon'
 };
+const MD_EXT = /\.(md|markdown|mdown|mkd|txt)$/i;
 
 function toast(msg, type, ms) {
-  const t = el('div', 'toast' + (type ? ' ' + type : ''), msg);
-  $('#toasts').appendChild(t);
-  setTimeout(() => { t.style.opacity = '0'; t.style.transition = 'opacity .25s'; }, (ms || 2600) - 250);
+  const t = el('div', 'toast' + (type ? ' ' + type : ''));
+  t.textContent = msg;
+  const box = $('#toasts');
+  while (box.children.length >= 4) box.firstChild.remove();
+  box.appendChild(t);
   setTimeout(() => t.remove(), ms || 2600);
 }
 
-/* хранилище настроек (Neutralino.storage или localStorage) */
 async function stSet(key, value) {
   try { await NL.storage.setData(key, JSON.stringify(value)); } catch (e) {}
 }
@@ -156,78 +169,111 @@ async function stGet(key) {
 }
 
 /* ============================================================
-   Файлы из командной строки
+   2. Кодировки: UTF-8, UTF-16 и старые файлы Windows-1251
    ============================================================ */
-function cleanArg(arg) {
-  return String(arg == null ? '' : arg).replace(/^"+|"+$/g, '').trim();
+let cp1251map = null;
+
+function decodeBytes(buf) {
+  const u = new Uint8Array(buf);
+  if (u[0] === 0xFF && u[1] === 0xFE) {
+    return { raw: '\uFEFF' + new TextDecoder('utf-16le').decode(u.subarray(2)), enc: 'utf-16le' };
+  }
+  if (u.subarray(0, 8000).includes(0)) throw new Error('binary');
+  try {
+    return { raw: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(u), enc: 'utf-8' };
+  } catch (e) {
+    return { raw: new TextDecoder('windows-1251').decode(u), enc: 'windows-1251' };
+  }
 }
 
-function getLaunchFiles() {
-  const args = Array.isArray(window.NL_ARGS) ? window.NL_ARGS.map(cleanArg) : [];
-  // Аргумент 0 — путь к самому exe; Neutralino-флаги начинаются с --.
-  return args.slice(1).filter(a => a && !a.startsWith('--') && MD_EXT.test(a));
+function encodeText(text, enc) {
+  if (enc === 'utf-16le') {
+    const out = new Uint16Array(text.length);
+    for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i);
+    return out.buffer;
+  }
+  if (enc === 'windows-1251') {
+    if (!cp1251map) {
+      const all = Uint8Array.from({ length: 256 }, (_, i) => i);
+      cp1251map = new Map();
+      new TextDecoder('windows-1251').decode(all).split('').forEach((c, i) => cp1251map.set(c, i));
+    }
+    const out = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i++) {
+      const b = cp1251map.get(text[i]);
+      if (b === undefined) return null;
+      out[i] = b;
+    }
+    return out.buffer;
+  }
+  return null;
+}
+
+async function readDoc(path) {
+  return decodeBytes(await NL.filesystem.readBinaryFile(path));
 }
 
 /* ============================================================
-   2. Состояние
+   3. Состояние
    ============================================================ */
 const state = {
   tabs: [],
   active: null,
   seq: 1,
   zoom: 15,
+  split: 50,
   theme: 'day',
   autosave: false,
   recents: [],
-  find: { open: false, caseSensitive: false, matches: [], idx: -1 },
+  closed: [],
+  find: { open: false, replace: false, caseSensitive: false, matches: [], idx: -1 },
   welcomeShown: false,
-  sessionSaved: false,
   win: null,
   rememberPos: false,
-  restorePos: false,
-  openPos: {},
-  cursorPos: {}
+  restoring: true
 };
 
-const workspace = $('#workspace');
-const emptyState = $('#emptyState');
-const tabsBar = $('#tabs');
+const getTab = id => state.tabs.find(t => t.id === id);
+const activeTab = () => getTab(state.active);
+const value = t => t.el.ta.value;
+const isDirty = t => t.missing || value(t) !== t.savedContent;
+const isBlank = t => !t.path && value(t) === '';
 
 const WELCOME = [
   '# Здравия желаю, товарищ! Это Морячок',
   '',
   'Этот файл — обычный Markdown: правьте его и сразу',
   'смотрите, как он превращается в красивый текст. Нажмите',
-  'кнопку «Сплит» или «Вид» наверху.',
+  'кнопку «Сплит» или «Правка» наверху.',
   '',
   '## Чем Морячок вооружён',
   '',
-  '- **Вкладки** — целый экипаж файлов одновременно',
+  '- **Вкладки** — целый экипаж файлов, их можно перетаскивать',
   '- **Живой предпросмотр** — Правка / Сплит / Вид',
-  '- **Подсветка синтаксиса** — заголовки, ссылки и код видны как на ладони',
-  '- **Поиск** — Ctrl+F, отыщет всё в любом трюме',
-  '- **Вечерняя тема** — мягкий закат над Балтикой для поздней вахты',
+  '- **Поиск и замена** — Ctrl+F и Ctrl+H',
+  '- **Оглавление** — Ctrl+Shift+O, прыжок к нужному разделу',
+  '- **Морской словарь** — откройте пустую вкладку, Морячок научит',
   '',
   '## Боевая учёба',
   '',
-  '1. Допишите что-нибудь после этой строки:',
-  '2. Оберните слово в `**звёздочки**` — станет **жирным**',
-  '3. Или сделайте [ссылку](https://example.com)',
+  '1. Щёлкните по квадратику прямо здесь:',
+  '2. Выделите слово в редакторе и нажмите Ctrl+B',
+  '3. Или сделайте [ссылку](https://example.com) — Ctrl+K',
+  '',
+  '- [x] Принять вахту',
+  '- [ ] Вести судовой журнал',
   '',
   '### Шпаргалка клавиш',
   '',
   '| Клавиши | Действие |',
   '|---|---|',
   '| Ctrl+S | Записать в журнал |',
-  '| Ctrl+F | Найти |',
-  '| Ctrl+W | Закрыть вкладку |',
+  '| Ctrl+T | Новая вкладка |',
+  '| Ctrl+Shift+T | Вернуть закрытую |',
   '| Ctrl+колесо | Размер шрифта |',
   '',
   '> Цитата делается знаком `>` —',
   '> семь футов под килем, Markdown прекрасен.',
-  '',
-  '- [x] Принять вахту',
-  '- [ ] Вести судовой журнал',
   '',
   '```js',
   '// код — просто три обратных апострофа',
@@ -243,28 +289,38 @@ const WELCOME = [
 ].join('\n');
 
 /* ============================================================
-   3. Вкладки
+   4. Вкладки
    ============================================================ */
+function nextName() {
+  let n = 1;
+  while (state.tabs.some(t => t.name === 'новый-' + n + '.md')) n++;
+  return 'новый-' + n + '.md';
+}
+
 function newTab(opts) {
   opts = opts || {};
-  const raw = opts.content !== undefined ? opts.content : '';
+  const raw = opts.content !== undefined ? String(opts.content) : '';
   const content = normalizeText(raw);
   const tab = {
     id: 't' + (state.seq++),
     path: opts.path || null,
-    name: opts.name || ('новый-' + (state.seq - 1) + '.md'),
+    name: opts.name || nextName(),
     savedContent: content,
     viewMode: opts.viewMode || 'preview',
     eol: opts.eol || detectEol(raw),
-    bom: opts.bom !== undefined ? !!opts.bom : /^\uFEFF/.test(String(raw))
+    bom: opts.bom !== undefined ? !!opts.bom : raw.charCodeAt(0) === 0xFEFF,
+    enc: opts.enc || 'utf-8',
+    hlLines: null,
+    blocks: null,
+    writing: false
   };
   buildPane(tab);
   tab.el.ta.value = content;
-  tab.el.hl.innerHTML = window.HL.highlight(content);
+  tab.el.ta.setSelectionRange(0, 0);
   buildTabButton(tab);
   state.tabs.push(tab);
-  syncEditorMetrics(tab);
-  activateTab(tab.id);
+  if (!opts.background) activateTab(tab.id);
+  else updateTabUI(tab);
   return tab;
 }
 
@@ -272,77 +328,125 @@ function buildTabButton(tab) {
   const b = el('button', 'tab');
   b.setAttribute('role', 'tab');
   b.innerHTML =
-    '<span class="t-dot"></span>' +
-    '<span class="t-name"></span>' +
-    '<span class="t-close">' +
-    '<svg viewBox="0 0 20 20" width="11" height="11"><path d="M4 4l12 12M16 4L4 16" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg></span>';
+    '<span class="t-dot"></span><span class="t-name"></span>' +
+    '<span class="t-close"><svg viewBox="0 0 20 20" width="11" height="11"><path d="M4 4l12 12M16 4L4 16" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg></span>';
   b.querySelector('.t-name').textContent = tab.name;
   b.addEventListener('click', e => {
-    if (e.target.closest('.t-close')) return;
-    activateTab(tab.id);
+    if (e.target.closest('.t-close')) closeTab(tab.id);
+    else activateTab(tab.id);
   });
   b.addEventListener('mousedown', e => { if (e.button === 1) e.preventDefault(); });
   b.addEventListener('auxclick', e => { if (e.button === 1) closeTab(tab.id); });
-  b.querySelector('.t-close').addEventListener('click', e => {
-    e.stopPropagation();
-    closeTab(tab.id);
-  });
   b.addEventListener('contextmenu', e => {
     e.preventDefault();
     openTabMenu(tab, e.clientX, e.clientY);
   });
+  dragTab(b, tab);
   tabsBar.appendChild(b);
   tab.tabEl = b;
-  b.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
-function getTab(id) { return state.tabs.find(t => t.id === id); }
-function activeTab() { return getTab(state.active); }
-function isDirty(t) { return t.el.ta.value !== t.savedContent; }
+/* перестановка вкладок мышью */
+function dragTab(b, tab) {
+  b.addEventListener('pointerdown', down => {
+    if (down.button !== 0 || down.target.closest('.t-close')) return;
+    let moved = false;
+    const move = e => {
+      if (!moved && Math.abs(e.clientX - down.clientX) < 6) return;
+      moved = true;
+      b.classList.add('moving');
+      const over = state.tabs.find(t => {
+        if (t === tab) return false;
+        const r = t.tabEl.getBoundingClientRect();
+        return e.clientX > r.left && e.clientX < r.right;
+      });
+      if (!over) return;
+      const from = state.tabs.indexOf(tab), to = state.tabs.indexOf(over);
+      state.tabs.splice(from, 1);
+      state.tabs.splice(to, 0, tab);
+      tabsBar.insertBefore(b, from < to ? over.tabEl.nextSibling : over.tabEl);
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      b.classList.remove('moving');
+      if (moved) saveSession();
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  });
+}
 
 function activateTab(id) {
   const t = getTab(id);
   if (!t) return;
   state.active = id;
   state.tabs.forEach(x => {
-    x.el.pane.classList.toggle('active', x.id === id);
-    x.tabEl.classList.toggle('active', x.id === id);
+    x.el.pane.classList.toggle('active', x === t);
+    x.tabEl.classList.toggle('active', x === t);
   });
-  document.getElementById('app').classList.add('has-tabs');
-  syncModeButtons(t.viewMode);
-  syncEditorMetrics(t);                     // слои подсветки не расходятся
-  updateTabUI(t);
-  renderPreview(t);
-  updateStatus(t);
+  app.classList.add('has-tabs');
+  t.tabEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  showMode(t);
   NL.window.setTitle(t.name + ' — Морячок');
   saveSession();
-  if (t.viewMode !== 'preview') t.el.ta.focus();
+  checkDisk(t);
+}
+
+/* привести вкладку на экране в соответствие с режимом */
+function showMode(t) {
+  syncModeButtons(t.viewMode);
+  if (t.viewMode !== 'preview') {
+    paintHl(t);
+    syncEditorMetrics(t);
+  }
+  renderPreview(t);
+  if (t.applyScroll !== undefined && t.viewMode !== 'preview') {
+    t.el.ta.scrollTop = t.applyScroll;
+    t.el.pre.scrollTop = t.el.ta.scrollTop;
+    delete t.applyScroll;
+  }
+  updateTabUI(t);
+  updateStatus(t);
+  updateEmpty();
+  if (state.find.open) updateFindCount();
+  if (t.viewMode !== 'preview') t.el.ta.focus({ preventScroll: true });
 }
 
 function updateTabUI(t) {
   t.tabEl.classList.toggle('dirty', isDirty(t));
   t.tabEl.querySelector('.t-name').textContent = t.name;
+  t.tabEl.title = t.path || t.name;
 }
 
 async function closeTab(id, opts) {
-  const idx = state.tabs.findIndex(x => x.id === id);
-  if (idx === -1) return true;
-  const t = state.tabs[idx];
+  const t = getTab(id);
+  if (!t) return true;
   if (isDirty(t) && !(opts && opts.force)) {
     activateTab(id);
     const r = await confirmUnsaved(t.name);
-    if (r === 'cancel') return false;
-    if (r === 'save') {
-      const ok = await saveTab(t);
-      if (!ok) return false;
-    }
+    if (r !== 'save' && r !== 'discard') return false;      // Esc и щелчок мимо — это «Отмена»
+    if (r === 'save' && !(await saveTab(t))) return false;
   }
+  const idx = state.tabs.indexOf(t);
+  if (idx === -1) return true;
+  if (t.path) state.closed.push({ path: t.path, viewMode: t.viewMode });
+  else if (value(t) && !(opts && opts.force)) {
+    state.closed.push({ name: t.name, content: value(t), saved: t.savedContent, viewMode: t.viewMode });
+  }
+  if (state.closed.length > 20) state.closed.shift();
+  t.closed = true;
+  t.autosave && t.autosave.cancel();
   t.el.pane.remove();
   t.tabEl.remove();
   state.tabs.splice(idx, 1);
   if (!state.tabs.length) {
-    document.getElementById('app').classList.remove('has-tabs');
+    state.active = null;
+    app.classList.remove('has-tabs');
+    closeFind();
     NL.window.setTitle('Морячок');
+    updateStatus(null);
+    updateEmpty();
   } else if (state.active === id) {
     activateTab(state.tabs[Math.min(idx, state.tabs.length - 1)].id);
   }
@@ -350,8 +454,24 @@ async function closeTab(id, opts) {
   return true;
 }
 
+async function reopenTab() {
+  const c = state.closed.pop();
+  if (!c) { toast('Закрытых вкладок нет'); return; }
+  if (c.path) { await loadFile(c.path, { viewMode: c.viewMode }); return; }
+  const t = newTab({ name: c.name, content: c.content, viewMode: c.viewMode });
+  t.savedContent = c.saved;
+  updateTabUI(t);
+  updateStatus(t);
+}
+
+function cycleTab(dir) {
+  if (state.tabs.length < 2) return;
+  const i = state.tabs.findIndex(t => t.id === state.active);
+  activateTab(state.tabs[(i + dir + state.tabs.length) % state.tabs.length].id);
+}
+
 /* ============================================================
-   4. Редактор: панель вкладки
+   5. Редактор
    ============================================================ */
 function buildPane(tab) {
   const pane = el('div', 'pane mode-' + tab.viewMode);
@@ -364,244 +484,317 @@ function buildPane(tab) {
   ta.className = 'ta';
   ta.spellcheck = false;
   ta.setAttribute('wrap', 'soft');
-  ta.placeholder =
-    '# Начните писать…\n\n**жирный**  *курсив*  `код`\n- список  > цитата  [ссылка](https://…)';
-  stack.appendChild(pre);
-  stack.appendChild(ta);
+  stack.append(pre, ta);
   wrap.appendChild(stack);
+  const divider = el('div', 'divider');
   const pw = el('div', 'preview-wrap');
   const body = el('div', 'md-body');
   pw.appendChild(body);
-  pane.appendChild(wrap);
-  pane.appendChild(pw);
+  pane.append(wrap, divider, pw);
   workspace.insertBefore(pane, emptyState);
   tab.el = { pane, ta, hl: code, pre, preview: body, pw };
 
-  pane.classList.add('active');
-
-  /* --- ввод текста --- */
-  ta.addEventListener('input', () => {
-    updateTabUI(tab);
-    scheduleHl(tab);
-    schedulePreview(tab);
-    updateStatus(tab);
-    scheduleAutosave(tab);
-    saveSession();
-  });
-
-  /* --- синхронизация слоёв и предпросмотра --- */
+  ta.addEventListener('input', () => onInput(tab));
   ta.addEventListener('scroll', () => {
     pre.scrollTop = ta.scrollTop;
     pre.scrollLeft = ta.scrollLeft;
     if (tab.viewMode === 'split') requestSync(tab);
-  });
-
-  ta.addEventListener('click', () => updateStatus(tab));
-  ta.addEventListener('keyup', () => updateStatus(tab));
-
+  }, { passive: true });
   ta.addEventListener('keydown', e => onEditorKey(e, tab));
+  ta.addEventListener('paste', e => onPaste(e, tab));
+  bindDivider(divider, pane);
+  new ResizeObserver(() => syncEditorMetrics(tab)).observe(ta);
 }
 
-/* Слой подсветки должен иметь ту же ширину текста, что и textarea.
-   У textarea вертикальный скроллбар отнимает часть ширины, поэтому
-   подгоняем ширину <pre> под clientWidth textarea, а не гадаем отступом. */
+function onInput(tab) {
+  tab.writing = true;
+  scheduleHl(tab);
+  updateTabUI(tab);
+  schedulePreview(tab);
+  updateStatus(tab);
+  updateEmpty();
+  if (state.find.open) refreshFind();
+  if (state.autosave && tab.path) {
+    tab.autosave = tab.autosave || debounce(() => {
+      if (!tab.closed && state.autosave && isDirty(tab)) saveTab(tab, false, true);
+    }, 800, 5000);
+    tab.autosave();
+  }
+  saveSession();
+}
+
+function paintHl(tab) {
+  const v = value(tab);
+  if (tab.hlFor === v) return;
+  tab.hlFor = v;
+  tab.hlLines = window.HL.paint(tab.el.hl, v, tab.hlLines);
+}
+const scheduleHl = perFrame(tab => {
+  paintHl(tab);
+  tab.el.pre.scrollTop = tab.el.ta.scrollTop;
+});
+
+/* У textarea скроллбар отнимает часть ширины, поэтому подгоняем <pre> */
 function syncEditorMetrics(tab) {
-  if (!tab || !tab.el) return;
   const ta = tab.el.ta, pre = tab.el.pre;
-  if (!ta || !pre) return;
   if (ta.clientWidth > 0) pre.style.width = ta.clientWidth + 'px';
   pre.scrollTop = ta.scrollTop;
-  pre.scrollLeft = ta.scrollLeft;
 }
 
-/* умное продолжение списков и цитат, Tab-отступы */
+/* замена фрагмента так, чтобы Ctrl+Z продолжал работать */
+function replaceRange(tab, start, end, text, selStart, selEnd) {
+  const ta = tab.el.ta;
+  if (ta.offsetParent !== null) ta.focus({ preventScroll: true });
+  ta.setSelectionRange(start, end);
+  let done = false;
+  if (document.activeElement === ta) {
+    done = text ? document.execCommand('insertText', false, text)
+                : start === end || document.execCommand('delete');
+  }
+  if (!done) {
+    ta.setRangeText(text, start, end, 'end');
+    onInput(tab);
+  }
+  if (selStart !== undefined) ta.setSelectionRange(selStart, selEnd === undefined ? selStart : selEnd);
+}
+
+/* обернуть выделение в ** ** и т.п.; повторное нажатие снимает */
+function wrapSelection(tab, mark) {
+  const ta = tab.el.ta, v = ta.value, s = ta.selectionStart, e = ta.selectionEnd, n = mark.length;
+  const inner = v.slice(s, e);
+  const stars = str => str.match(/^\**/)[0].length;
+  let wrapped = v.slice(s - n, s) === mark && v.slice(e, e + n) === mark;
+  if (wrapped && mark === '*') {
+    /* ** — это жирный, а не курсив */
+    wrapped = stars(v.slice(0, s).split('').reverse().join('')) % 2 === 1;
+  }
+  if (wrapped) replaceRange(tab, s - n, e + n, inner, s - n, e - n);
+  else replaceRange(tab, s, e, mark + inner + mark, s + n, e + n);
+}
+
+function insertLink(tab, url) {
+  const ta = tab.el.ta, s = ta.selectionStart, e = ta.selectionEnd;
+  const text = ta.value.slice(s, e) || 'ссылка';
+  const addr = url || 'https://';
+  const out = '[' + text + '](' + addr + ')';
+  if (url) replaceRange(tab, s, e, out, s + out.length);
+  else replaceRange(tab, s, e, out, s + text.length + 3, s + out.length - 1);
+}
+
+/* вставили адрес поверх выделенного слова — получилась ссылка */
+function onPaste(e, tab) {
+  const ta = tab.el.ta;
+  if (ta.selectionStart === ta.selectionEnd) return;
+  const clip = (e.clipboardData && e.clipboardData.getData('text/plain') || '').trim();
+  const sel = ta.value.slice(ta.selectionStart, ta.selectionEnd);
+  if (!/^https?:\/\/\S+$/.test(clip) || /\n|\]\(|^https?:/.test(sel)) return;
+  e.preventDefault();
+  insertLink(tab, clip);
+}
+
+/* умное продолжение списков и цитат, Tab-отступы, Ctrl+B / I / K */
 function onEditorKey(e, tab) {
   const ta = e.target;
-  const dispatch = () => ta.dispatchEvent(new Event('input', { bubbles: true }));
+  const mod = e.ctrlKey || e.metaKey;
 
-  if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+  if (mod && !e.shiftKey && !e.altKey) {
+    if (e.code === 'KeyB') { e.preventDefault(); wrapSelection(tab, '**'); return; }
+    if (e.code === 'KeyI') { e.preventDefault(); wrapSelection(tab, '*'); return; }
+    if (e.code === 'KeyK') { e.preventDefault(); insertLink(tab); return; }
+  }
+
+  if (e.key === 'Enter' && !e.shiftKey && !mod && !e.isComposing) {
     if (ta.selectionStart !== ta.selectionEnd) return;
     const pos = ta.selectionStart;
-    const before = ta.value.slice(0, pos);
-    const ls = before.lastIndexOf('\n') + 1;
-    const line = before.slice(ls);
+    const ls = ta.value.lastIndexOf('\n', pos - 1) + 1;
+    const line = ta.value.slice(ls, pos);
 
     let m = line.match(/^(\s*)([-*+]|(\d+)([.)]))(\s+)(\[[ xX]\]\s+)?(.*)$/);
     if (m) {
       e.preventDefault();
-      const rest = m[7];
-      if (rest === '') {                       // пустой пункт — выходим из списка
-        ta.setRangeText('', ls, pos, 'end');
-        dispatch();
-        return;
-      }
-      let prefix = m[1];
-      if (m[3] !== undefined) prefix += (parseInt(m[3], 10) + 1) + m[4];
-      else prefix += m[2];
-      prefix += m[5];
+      if (m[7] === '') { replaceRange(tab, ls, pos, ''); return; }   // пустой пункт — выходим
+      let prefix = m[1] + (m[3] !== undefined ? (+m[3] + 1) + m[4] : m[2]) + m[5];
       if (m[6]) prefix += '[ ] ';
-      ta.setRangeText('\n' + prefix, pos, pos, 'end');
-      dispatch();
+      replaceRange(tab, pos, pos, '\n' + prefix);
       return;
     }
-
     m = line.match(/^(\s*>)(\s?)(.*)$/);
     if (m) {
       e.preventDefault();
-      if (m[3].trim() === '') {                // пустая цитата — выходим
-        ta.setRangeText('', ls, pos, 'end');
-        dispatch();
-        return;
-      }
-      ta.setRangeText('\n' + m[1] + m[2], pos, pos, 'end');
-      dispatch();
-      return;
+      if (m[3].trim() === '') { replaceRange(tab, ls, pos, ''); return; }
+      replaceRange(tab, pos, pos, '\n' + m[1] + m[2]);
     }
     return;
   }
 
-  if (e.key === 'Tab') {
+  if (e.key === 'Tab' && !mod) {
     e.preventDefault();
     const s = ta.selectionStart, en = ta.selectionEnd, v = ta.value;
-    if (s === en) {
-      if (e.shiftKey) {
-        const ls = v.lastIndexOf('\n', s - 1) + 1;
-        const cut = v.slice(ls).match(/^ {1,2}/);
-        if (cut) { ta.setRangeText('', ls, ls + cut[0].length, 'end'); dispatch(); }
-      } else {
-        ta.setRangeText('  ', s, en, 'end');
-        dispatch();
-      }
-      return;
-    }
-    // многострочный отступ
     const ls = v.lastIndexOf('\n', s - 1) + 1;
-    let le = v.indexOf('\n', en);
+    if (s === en && !e.shiftKey) { replaceRange(tab, s, en, '  '); return; }
+    const last = en > s && v[en - 1] === '\n' ? en - 1 : en;   // не цепляем следующую строку
+    let le = v.indexOf('\n', last);
     if (le === -1) le = v.length;
     const block = v.slice(ls, le);
-    const nb = block.split('\n')
-      .map(l => e.shiftKey ? l.replace(/^ {1,2}/, '') : '  ' + l)
-      .join('\n');
-    ta.setRangeText(nb, ls, le, 'select');
-    dispatch();
+    const next = block.split('\n').map(l => e.shiftKey ? l.replace(/^ {1,2}|^\t/, '') : '  ' + l).join('\n');
+    if (next === block) return;
+    if (s === en) replaceRange(tab, ls, le, next, Math.max(ls, s - (block.length - next.length)));
+    else replaceRange(tab, ls, le, next, ls, ls + next.length);
   }
-}
-
-/* подсветка — по кадру, чтобы не тормозить */
-function scheduleHl(tab) {
-  if (tab._hlPending) return;
-  tab._hlPending = true;
-  requestAnimationFrame(() => {
-    tab._hlPending = false;
-    const v = tab.el.ta.value;
-    tab.el.hl.innerHTML = v.length > 200000
-      ? window.MD.esc(v) + '\n'
-      : window.HL.highlight(v);
-    tab.el.pre.scrollTop = tab.el.ta.scrollTop;
-    tab.el.pre.scrollLeft = tab.el.ta.scrollLeft;
-  });
 }
 
 /* ============================================================
-   5. Предпросмотр
+   6. Предпросмотр
    ============================================================ */
+const imgCache = new Map();
 
-/* синхронизация сплита: прокрутка редактора → прокрутка предпросмотра.
-   Привязываемся к заголовкам (как в VS Code), если их нет — пропорционально. */
-function syncPreviewScroll(tab) {
-  const ta = tab.el.ta, pw = tab.el.pw;
-  if (tab.viewMode !== 'split') return;
-
-  // индексы начала строк (кэш)
-  if (tab._lsFor !== ta.value) {
-    const starts = [0];
-    for (let i = 0; i < ta.value.length; i++) {
-      if (ta.value.charCodeAt(i) === 10) starts.push(i + 1);
-    }
-    tab._ls = starts;
-    tab._lsFor = ta.value;
-  }
-
-  const lh = parseFloat(getComputedStyle(ta).lineHeight) || 23;
-  const firstLine = Math.max(0, Math.floor((ta.scrollTop + 4) / lh));
-
-  // ближайший заголовок над первой видимой строкой
-  let hIdx = -1;
-  const v = ta.value;
-  for (let li = Math.min(firstLine, tab._ls.length - 1); li >= 0; li--) {
-    const s = tab._ls[li];
-    if (/^ {0,3}#{1,6}\s/.test(v.slice(s, s + 8))) { hIdx = li; break; }
-  }
-
-  const heads = pw.querySelectorAll('.md-body h1,.md-body h2,.md-body h3,.md-body h4,.md-body h5,.md-body h6');
-
-  if (hIdx === -1) {
-    pw.scrollTop = 0;
-    return;
-  }
-
-  // сколько заголовков выше текущего — для соответствия индексов
-  let countAbove = 0;
-  for (let li = 0; li < hIdx; li++) {
-    const s = tab._ls[li];
-    if (/^ {0,3}#{1,6}\s/.test(v.slice(s, s + 8))) countAbove++;
-  }
-
-  if (countAbove < heads.length) {
-    const target = heads[countAbove];
-    const pr = pw.getBoundingClientRect();
-    const hr = target.getBoundingClientRect();
-    pw.scrollTop += hr.top - pr.top - 14;
-  } else {
-    const den = ta.scrollHeight - ta.clientHeight;
-    const pden = pw.scrollHeight - pw.clientHeight;
-    pw.scrollTop = den > 0 ? (ta.scrollTop / den) * (pden > 0 ? pden : 0) : 0;
-  }
-}
-
-function requestSync(tab) {
-  if (tab._syncPending) return;
-  tab._syncPending = true;
-  requestAnimationFrame(() => {
-    tab._syncPending = false;
-    syncPreviewScroll(tab);
-  });
-}
-
-const schedulePreview = (() => {
-  const deb = debounce(tab => renderPreview(tab), 130);
-  return tab => {
-    if (tab.viewMode !== 'edit') deb(tab);
-  };
-})();
-
+/* перерисовываем только изменившиеся блоки — большие файлы не мигают */
 function renderPreview(tab, force) {
   if (tab.viewMode === 'edit' && !force) return;
-  const src = tab.el.ta.value;
-  tab.el.preview.innerHTML = window.MD.render(src);
-  localizeImages(tab);
+  const src = value(tab);
+  const key = (tab.path || '') + '\n' + src;
+  if (tab.previewFor === key) return;
+  tab.previewFor = key;
+
+  const next = window.MD.blocks(src);
+  const base = tab.path || '';
+  const old = tab.blocksBase === base ? tab.blocks || [] : [];
+  const body = tab.el.preview;
+  if (!old.length) body.textContent = '';
+  let a = 0;
+  const max = Math.min(old.length, next.length);
+  while (a < max && old[a] === next[a]) a++;
+  let b = 0;
+  while (b < max - a && old[old.length - 1 - b] === next[next.length - 1 - b]) b++;
+  for (let i = old.length - b - 1; i >= a; i--) body.children[i].remove();
+  if (next.length - b > a) {
+    const tpl = document.createElement('template');
+    tpl.innerHTML = next.slice(a, next.length - b).join('');
+    tpl.content.querySelectorAll('input[type=checkbox]').forEach(c => { c.disabled = false; });
+    localizeImages(tab, tpl.content);
+    body.insertBefore(tpl.content, body.children[a] || null);
+  }
+  tab.blocks = next;
+  tab.blocksBase = base;
 }
 
-async function localizeImages(tab) {
-  const imgs = tab.el.preview.querySelectorAll('img');
-  for (const img of imgs) {
-    let src = img.getAttribute('src') || '';
-    if (!src || /^(https?:|data:|#)/i.test(src)) continue;
-    const p = tab.path ? joinPath(dirname(tab.path), src) : src;
-    try {
-      const buf = await NL.filesystem.readBinaryFile(p);
-      const ext = (p.split('.').pop() || '').toLowerCase();
-      img.src = 'data:' + (MIME[ext] || 'application/octet-stream') + ';base64,' +
-        abToBase64(buf);
-    } catch (err) {
-      const box = el('span', 'md-img-miss', 'нет картинки: ' + basename(src));
-      img.replaceWith(box);
+const previewSoon = debounce(tab => { if (!tab.closed) renderPreview(tab); }, 90, 400);
+const schedulePreview = tab => { if (tab.viewMode !== 'edit') previewSoon(tab); };
+
+function localizeImages(tab, root) {
+  root.querySelectorAll('img').forEach(img => {
+    const src = img.getAttribute('src') || '';
+    if (!src || /^(https?:|data:|#)/i.test(src)) return;
+    let rel = src;
+    try { rel = decodeURIComponent(src); } catch (e) {}
+    const p = tab.path ? joinPath(dirname(tab.path), rel) : rel;
+    img.removeAttribute('src');
+    if (!imgCache.has(p)) {
+      imgCache.set(p, NL.filesystem.readBinaryFile(p).then(buf => {
+        const ext = (p.split('.').pop() || '').toLowerCase();
+        return 'data:' + (MIME[ext] || 'application/octet-stream') + ';base64,' + abToBase64(buf);
+      }).catch(() => null));
     }
-  }
+    imgCache.get(p).then(url => {
+      if (url) img.src = url;
+      else img.replaceWith(el('span', 'md-img-miss', 'нет картинки: ' + esc(basename(rel))));
+    });
+  });
 }
+
+/* строки-заголовки и чек-листы исходника вне блоков кода */
+function scan(src) {
+  const lines = src.split('\n');
+  const heads = [], tasks = [];
+  let fence = null, i = 0, offset = 0;
+  if (lines[0].trim() === '---') {
+    const end = lines.findIndex((l, k) => k && l.trim() === '---');
+    if (end > 0) for (; i <= end; i++) offset += lines[i].length + 1;
+  }
+  for (; i < lines.length; i++) {
+    const line = lines[i];
+    const bare = line.replace(/^(\s*>)+\s?/, '');
+    const f = bare.match(/^\s{0,3}(`{3,}|~{3,})/);
+    let m;
+    if (fence) {
+      if (f && f[1].startsWith(fence) && bare.trim() === f[1]) fence = null;
+    } else if (f) {
+      fence = f[1];
+    } else if ((m = line.match(/^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/))) {
+      heads.push({ line: i, offset, level: m[1].length, text: m[2] });
+    } else if ((m = bare.match(/^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])\]/))) {
+      tasks.push({ at: offset + line.length - bare.length + m[1].length, on: m[2] !== ' ' });
+    }
+    offset += line.length + 1;
+  }
+  return { heads, tasks };
+}
+
+/* щелчок по галочке в предпросмотре правит исходник */
+function toggleTask(tab, box) {
+  const i = Array.prototype.indexOf.call(tab.el.preview.querySelectorAll('li.task > input'), box);
+  const task = scan(value(tab)).tasks[i];
+  if (!task) return;
+  const top = tab.el.pw.scrollTop;
+  replaceRange(tab, task.at, task.at + 1, task.on ? ' ' : 'x');
+  renderPreview(tab);
+  tab.el.pw.scrollTop = top;
+}
+
+const previewHeads = tab => tab.el.preview.querySelectorAll(
+  ':scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > h5, :scope > h6');
+
+/* сплит: прокрутка редактора ведёт предпросмотр, привязка к заголовкам */
+function syncPreviewScroll(tab) {
+  if (tab.viewMode !== 'split' || tab.id !== state.active) return;
+  const ta = tab.el.ta, pw = tab.el.pw, rows = tab.el.hl.children;
+  const max = ta.scrollHeight - ta.clientHeight;
+  const pmax = pw.scrollHeight - pw.clientHeight;
+  if (ta.scrollTop <= 2) { pw.scrollTop = 0; return; }
+  if (ta.scrollTop >= max - 2) { pw.scrollTop = pmax; return; }
+
+  if (tab.scanFor !== ta.value) { tab.scanFor = ta.value; tab.scanned = scan(ta.value); }
+  const heads = tab.scanned.heads, targets = previewHeads(tab);
+  if (!rows.length || heads.length !== targets.length) {
+    pw.scrollTop = max > 0 ? ta.scrollTop / max * pmax : 0;
+    return;
+  }
+  const rowTop = i => rows[Math.min(i, rows.length - 1)].offsetTop;
+  const headTop = i => targets[i].getBoundingClientRect().top - pw.getBoundingClientRect().top + pw.scrollTop - 14;
+  let k = -1;
+  while (k + 1 < heads.length && rowTop(heads[k + 1].line) <= ta.scrollTop + 22) k++;
+  const e0 = k < 0 ? 0 : rowTop(heads[k].line), p0 = k < 0 ? 0 : headTop(k);
+  const e1 = k + 1 < heads.length ? rowTop(heads[k + 1].line) : ta.scrollHeight;
+  const p1 = k + 1 < heads.length ? headTop(k + 1) : pw.scrollHeight;
+  const f = Math.max(0, Math.min(1, (ta.scrollTop - e0) / Math.max(1, e1 - e0)));
+  pw.scrollTop = p0 + (p1 - p0) * f;
+}
+const requestSync = perFrame(syncPreviewScroll);
+
+/* перетаскиваемая граница в сплите */
+function bindDivider(divider, pane) {
+  divider.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    divider.setPointerCapture(e.pointerId);
+    const move = ev => {
+      const r = pane.getBoundingClientRect();
+      state.split = Math.max(20, Math.min(80, (ev.clientX - r.left) / r.width * 100));
+      applySplit();
+    };
+    const up = () => {
+      divider.removeEventListener('pointermove', move);
+      divider.removeEventListener('pointerup', up);
+      savePrefs();
+    };
+    divider.addEventListener('pointermove', move);
+    divider.addEventListener('pointerup', up);
+  });
+  divider.addEventListener('dblclick', () => { state.split = 50; applySplit(); savePrefs(); });
+}
+const applySplit = () => app.style.setProperty('--split', state.split + '%');
 
 /* ============================================================
-   6. Файлы
+   7. Файлы
    ============================================================ */
 const MD_FILTERS = [
   { name: 'Markdown', extensions: ['md', 'markdown', 'mdown', 'mkd'] },
@@ -610,17 +803,15 @@ const MD_FILTERS = [
 ];
 
 function newFile() {
-  const t = newTab({ viewMode: state.tabs.length ? activeTab().viewMode : 'preview' });
-  t.el.ta.focus();
+  const cur = activeTab();
+  /* в новом файле сразу можно печатать */
+  newTab({ viewMode: cur && cur.viewMode === 'split' ? 'split' : 'edit' });
 }
 
 async function openDialog() {
   let picked = [];
   try {
-    const r = await NL.os.showOpenDialog('Открыть файлы Markdown', {
-      filters: MD_FILTERS,
-      multiSelections: true
-    });
+    const r = await NL.os.showOpenDialog('Открыть файлы Markdown', { filters: MD_FILTERS, multiSelections: true });
     picked = Array.isArray(r) ? r : (r && r.selectedFiles) || [];
   } catch (e) {
     toast('Не удалось открыть диалог', 'err');
@@ -631,51 +822,124 @@ async function openDialog() {
 
 async function loadFile(path, opts) {
   opts = opts || {};
-  const dup = state.tabs.find(t => t.path === path);
+  const find = () => state.tabs.find(t => t.path && pathKey(t.path) === pathKey(path));
+  let dup = find();
   if (dup) { activateTab(dup.id); return dup; }
-  let content;
+  let doc;
   try {
-    content = await NL.filesystem.readFile(path);
+    doc = await readDoc(path);
   } catch (e) {
-    toast('Не удалось прочитать ' + basename(path), 'err');
+    toast(e.message === 'binary' ? basename(path) + ' — это не текстовый файл' : 'Не удалось прочитать ' + basename(path), 'err', 3500);
     return null;
   }
+  dup = find();                     // пока читали, файл могли открыть ещё раз
+  if (dup) { activateTab(dup.id); return dup; }
   addRecent(path);
+  const cur = activeTab();
+  const spare = cur && isBlank(cur) && !isDirty(cur) ? cur : null;
   const t = newTab({
     path,
     name: basename(path),
-    content,
-    viewMode: opts.viewMode || (state.tabs.length ? activeTab().viewMode : 'preview')
+    content: doc.raw,
+    enc: doc.enc,
+    viewMode: opts.viewMode || (cur && !spare ? cur.viewMode : 'preview')
   });
-  saveSession();
+  if (spare) closeTab(spare.id, { force: true });   // пустая вкладка не нужна
   return t;
 }
 
-async function saveTab(tab, asNew) {
-  if (!tab.path || asNew) {
-    let p;
-    try {
-      p = await NL.os.showSaveDialog('Сохранить файл', {
-        filters: MD_FILTERS,
-        defaultPath: tab.name
-      });
-    } catch (e) { p = null; }
-    if (!p) return false;
-    tab.path = p;
-    tab.name = basename(p);
-  }
+/* файл изменили снаружи? чистую вкладку обновляем молча */
+async function checkDisk(t) {
+  if (!t || !t.path || t.checking || t.saving || state.restoring) return;
+  t.checking = true;
   try {
-    const text = (tab.bom ? '\uFEFF' : '') + applyEol(tab.el.ta.value, tab.eol);
-    await NL.filesystem.writeFile(tab.path, text);
+    const doc = await readDoc(t.path);
+    const disk = normalizeText(doc.raw);
+    if (!t.closed && !t.saving && disk !== t.savedContent && !isDirty(t)) {
+      const ta = t.el.ta, pos = ta.selectionStart, top = ta.scrollTop;
+      t.savedContent = disk;
+      t.enc = doc.enc;
+      ta.value = disk;
+      ta.setSelectionRange(Math.min(pos, disk.length), Math.min(pos, disk.length));
+      if (t.viewMode !== 'preview') paintHl(t);
+      ta.scrollTop = top;
+      renderPreview(t);
+      updateTabUI(t);
+      updateStatus(t);
+      toast('Файл изменился на диске — перечитан', 'ok');
+    }
+  } catch (e) { /* файл убрали — это выяснится при сохранении */ }
+  finally { t.checking = false; }
+}
+
+/* сохранения одной вкладки идут строго по очереди */
+function saveTab(tab, asNew, auto) {
+  const job = (tab.saving || Promise.resolve()).then(() => writeTab(tab, asNew, auto));
+  const tail = job.catch(() => false).then(() => { if (tab.saving === tail) tab.saving = null; });
+  tab.saving = tail;
+  return job;
+}
+
+async function writeTab(tab, asNew, auto) {
+  let path = tab.path;
+  if (!path || asNew) {
+    try {
+      path = await NL.os.showSaveDialog('Сохранить файл', {
+        filters: MD_FILTERS,
+        defaultPath: tab.path || tab.name
+      });
+    } catch (e) { path = null; }
+    if (!path) return false;
+    if (!/\.[^\\/.]+$/.test(path)) path += '.md';
+  } else if (!tab.missing) {
+    /* не затираем чужие правки без спроса */
+    let disk = null;
+    try { disk = normalizeText((await readDoc(path)).raw); } catch (e) {}
+    if (disk !== null && disk !== tab.savedContent && disk !== value(tab)) {
+      if (auto) {
+        if (!tab.warned) toast('Файл изменён другой программой — автосохранение ждёт Ctrl+S', 'err', 5000);
+        tab.warned = true;
+        return false;
+      }
+      const r = await showModal({
+        title: 'Файл изменился на диске',
+        bodyHTML: 'Пока вы работали, <b>' + esc(tab.name) + '</b> изменила другая программа. Записать вашу версию поверх?',
+        buttons: [{ label: 'Отмена', value: 'no' }, { label: 'Записать поверх', value: 'yes', cls: 'btn-danger' }]
+      });
+      if (r !== 'yes') return false;
+    }
+  }
+
+  const text = value(tab);                    // ровно то, что пишем
+  const full = (tab.bom ? '\uFEFF' : '') + applyEol(text, tab.eol);
+  try {
+    let bin = tab.enc === 'utf-8' ? null : encodeText(full, tab.enc);
+    if (tab.enc !== 'utf-8' && !bin) {
+      tab.enc = 'utf-8';
+      toast('В тексте есть знаки вне Windows-1251 — сохранено в UTF-8', 'ok', 4000);
+    }
+    if (bin) await NL.filesystem.writeBinaryFile(path, bin);
+    else await NL.filesystem.writeFile(path, full);
   } catch (e) {
     toast('Не удалось сохранить файл', 'err');
     return false;
   }
-  tab.savedContent = tab.el.ta.value;
-  updateTabUI(tab);
-  updateStatus(tab);
-  addRecent(tab.path);
-  NL.window.setTitle(tab.name + ' — Морячок');
+  tab.path = path;
+  tab.name = basename(path);
+  tab.savedContent = text;
+  tab.missing = false;
+  tab.warned = false;
+  /* если этот файл был открыт ещё в одной вкладке без правок — закрываем её */
+  for (const o of [...state.tabs]) {
+    if (o !== tab && o.path && pathKey(o.path) === pathKey(path) && !isDirty(o)) closeTab(o.id, { force: true });
+  }
+  if (!tab.closed) {
+    updateTabUI(tab);
+    updateStatus(tab);
+    renderPreview(tab);                       // папка могла смениться — картинки
+    if (tab.id === state.active) NL.window.setTitle(tab.name + ' — Морячок');
+  }
+  addRecent(path);
   saveSession();
   return true;
 }
@@ -683,44 +947,29 @@ async function saveTab(tab, asNew) {
 function saveActive(asNew) {
   const t = activeTab();
   if (t) saveTab(t, asNew).then(ok => {
-    if (ok && asNew) toast('Записано в журнал: ' + t.name, 'ok');
+    if (ok) toast('Записано в журнал: ' + t.name, 'ok', 1600);
   });
 }
 
-const scheduleAutosave = (() => {
-  const deb = debounce(tab => {
-    if (state.autosave && tab.path && isDirty(tab)) saveTab(tab);
-  }, 800);
-  return tab => deb(tab);
-})();
-
 function addRecent(path) {
-  state.recents = state.recents.filter(p => p !== path);
+  state.recents = state.recents.filter(p => pathKey(p) !== pathKey(path));
   state.recents.unshift(path);
-  if (state.recents.length > 10) state.recents.length = 10;
+  if (state.recents.length > 12) state.recents.length = 12;
   savePrefs();
 }
 
-async function openWelcome() {
-  newTab({ name: 'приветствие.md', content: WELCOME, viewMode: 'preview' });
-}
-
 /* ============================================================
-   7. Режимы просмотра
+   8. Режимы, оглавление, масштаб
    ============================================================ */
 function setMode(tab, mode) {
-  if (!tab) return;
+  if (!tab || tab.viewMode === mode) return;
   tab.viewMode = mode;
   tab.el.pane.className = 'pane mode-' + mode + (tab.id === state.active ? ' active' : '');
-  syncModeButtons(mode);
-  syncEditorMetrics(tab);
-  if (mode !== 'edit') renderPreview(tab, true);
+  if (tab.id !== state.active) return;
+  showMode(tab);
   if (mode === 'split') requestSync(tab);
-  if (mode !== 'preview') tab.el.ta.focus();
   saveSession();
 }
-
-function setModeForActive(mode) { setMode(activeTab(), mode); }
 
 function syncModeButtons(mode) {
   document.querySelectorAll('#viewMode .sbtn').forEach(b => {
@@ -728,182 +977,203 @@ function syncModeButtons(mode) {
   });
 }
 
-function cycleTab(dir) {
-  if (state.tabs.length < 2) return;
-  const i = state.tabs.findIndex(t => t.id === state.active);
-  const n = (i + dir + state.tabs.length) % state.tabs.length;
-  activateTab(state.tabs[n].id);
+function goToHeading(tab, head, i) {
+  if (tab.viewMode !== 'preview') {
+    const ta = tab.el.ta;
+    ta.focus({ preventScroll: true });
+    ta.setSelectionRange(head.offset, head.offset);
+    const row = tab.el.hl.children[head.line];
+    if (row) ta.scrollTop = row.offsetTop - 14;
+    updateStatus(tab);
+  }
+  if (tab.viewMode !== 'edit') {
+    const h = previewHeads(tab)[i];
+    if (h) h.scrollIntoView({ block: 'start' });
+  }
+}
+
+function openOutline() {
+  const t = activeTab();
+  if (!t) return;
+  const heads = scan(value(t)).heads;
+  if (!heads.length) { toast('Заголовков нет — добавьте строку с #'); return; }
+  const r = $('#btnOutline').getBoundingClientRect();
+  openMenu([{ head: 'Оглавление' }].concat(heads.map((h, i) => ({
+    label: h.text.replace(/[*_`~]|\[|\]\([^)]*\)/g, '') || '—',
+    indent: h.level - 1,
+    action: () => goToHeading(t, h, i)
+  }))), r.left, r.bottom + 6);
+}
+
+function setZoom(z) {
+  state.zoom = Math.max(11, Math.min(28, z));
+  applyZoom();
+  savePrefsDebounced();
+}
+function applyZoom() {
+  document.documentElement.style.setProperty('--ed-font', state.zoom + 'px');
 }
 
 /* ============================================================
-   8. Строка состояния
+   9. Строка состояния
    ============================================================ */
-function updateStatus(tab) {
-  if (!tab || tab.id !== state.active) return;
-  const ta = tab.el.ta;
-  const v = ta.value;
-  const p = ta.selectionStart;
-  const before = v.slice(0, p);
-  const ln = before.split('\n').length;
-  const col = p - (before.lastIndexOf('\n') + 1) + 1;
-  $('#stPos').textContent = 'Стр ' + ln + ' · Кол ' + col;
+function updatePos(tab) {
+  const ta = tab.el.ta, v = ta.value, p = ta.selectionStart;
+  let ln = 1, i = -1;
+  while ((i = v.indexOf('\n', i + 1)) !== -1 && i < p) ln++;
+  $('#stPos').textContent = 'Стр ' + ln + ' · Кол ' + (p - v.lastIndexOf('\n', p - 1));
+}
+const schedulePos = perFrame(tab => { if (tab.id === state.active) updatePos(tab); });
 
-  const words = v.trim() ? v.trim().split(/\s+/).length : 0;
+function updateCount(tab) {
+  if (tab.closed || tab.id !== state.active) return;
+  const v = value(tab);
+  const words = (v.match(/\S+/g) || []).length;
   $('#stCount').textContent =
     words + ' ' + plural(words, 'слово', 'слова', 'слов') + ' · ' +
-    v.length + ' ' + plural(v.length, 'знак', 'знака', 'знаков');
+    v.length + ' ' + plural(v.length, 'знак', 'знака', 'знаков') +
+    (words > 200 ? ' · ~' + Math.round(words / 180) + ' мин чтения' : '');
+}
+const countSoon = debounce(updateCount, 150, 600);
 
+function updateStatus(tab) {
   const st = $('#stSave');
-  if (isDirty(tab)) {
-    st.textContent = '● изменено';
-    st.className = 'st-item st-save dirty';
-  } else if (tab.path) {
-    st.textContent = '✓ сохранено';
-    st.className = 'st-item st-save saved';
-  } else {
-    st.textContent = 'черновик';
+  if (!tab) {
+    $('#stPos').textContent = 'Стр 1 · Кол 1';
+    $('#stCount').textContent = '0 слов · 0 знаков';
+    $('#stPath').textContent = 'нет файла';
+    $('#stEnc').textContent = 'UTF-8';
+    st.textContent = '—';
     st.className = 'st-item st-save';
+    return;
   }
-
+  if (tab.id !== state.active) return;
+  schedulePos(tab);
+  countSoon(tab);
+  if (isDirty(tab)) { st.textContent = '● изменено'; st.className = 'st-item st-save dirty'; }
+  else if (tab.path) { st.textContent = '✓ сохранено'; st.className = 'st-item st-save saved'; }
+  else { st.textContent = 'черновик'; st.className = 'st-item st-save'; }
   $('#stPath').textContent = tab.path || 'нет файла';
+  $('#stEnc').textContent = tab.enc.toUpperCase();
 }
 
 /* ============================================================
-   9. Поиск
+   10. Поиск и замена
    ============================================================ */
 const findbar = $('#findbar');
 const findInput = $('#findInput');
+const replaceInput = $('#replaceInput');
 
-function openFind() {
+function openFind(replace) {
   const t = activeTab();
   if (!t) return;
+  if (replace && t.viewMode === 'preview') setMode(t, 'split');
   state.find.open = true;
+  state.find.replace = !!replace || state.find.replace;
   findbar.classList.add('open');
-  const sel = t.el.ta.value.substring(t.el.ta.selectionStart, t.el.ta.selectionEnd);
+  findbar.classList.toggle('replacing', state.find.replace);
+  const sel = value(t).substring(t.el.ta.selectionStart, t.el.ta.selectionEnd);
   if (sel && !sel.includes('\n')) findInput.value = sel;
+  state.find.idx = -1;
   findInput.focus();
   findInput.select();
   updateFindCount();
 }
 
 function closeFind() {
+  if (!state.find.open) return;
   state.find.open = false;
-  findbar.classList.remove('open');
+  state.find.replace = false;
+  findbar.classList.remove('open', 'replacing');
+  if (findbar.contains(document.activeElement)) document.activeElement.blur();
   const t = activeTab();
-  if (t && t.viewMode !== 'preview') t.el.ta.focus();
+  if (t && t.viewMode !== 'preview') t.el.ta.focus({ preventScroll: true });
 }
+
+const fold = s => state.find.caseSensitive ? s : s.toLowerCase();
 
 function computeMatches() {
   const t = activeTab();
   const q = findInput.value;
-  if (!t || !q) { state.find.matches = []; return; }
-  const hay = state.find.caseSensitive ? t.el.ta.value : t.el.ta.value.toLowerCase();
-  const needle = state.find.caseSensitive ? q : q.toLowerCase();
   const res = [];
-  let i = hay.indexOf(needle);
-  while (i !== -1 && res.length < 9999) { res.push(i); i = hay.indexOf(needle, i + needle.length); }
+  if (t && q) {
+    const hay = fold(value(t)), needle = fold(q);
+    let i = hay.indexOf(needle);
+    while (i !== -1) { res.push(i); i = hay.indexOf(needle, i + needle.length); }
+  }
   state.find.matches = res;
 }
 
 function updateFindCount() {
   computeMatches();
   const n = state.find.matches.length;
+  if (state.find.idx >= n) state.find.idx = -1;
   $('#findCount').textContent = n ? (state.find.idx + 1 || '·') + '/' + n : (findInput.value ? '0' : '—');
   $('#findCase').classList.toggle('active', state.find.caseSensitive);
 }
+const refreshFind = debounce(updateFindCount, 120, 500);
 
-/* Прокрутка textarea к совпадению. setSelectionRange сам не двигает viewport,
-   поэтому измеряем позицию символа в таком же зеркале и центрируем её. */
-function revealEditorMatch(ta, start) {
-  if (!ta || !ta.clientHeight || !ta.offsetParent) return;
-  const cs = getComputedStyle(ta);
-  const mirror = document.createElement('div');
-  const props = [
-    'fontFamily', 'fontSize', 'fontStyle', 'fontWeight', 'fontVariant',
-    'letterSpacing', 'wordSpacing', 'lineHeight', 'textTransform', 'textIndent',
-    'whiteSpace', 'overflowWrap', 'wordBreak', 'tabSize', 'direction',
-    'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft'
-  ];
-  for (const p of props) mirror.style[p] = cs[p];
-  mirror.style.cssText += 'position:absolute;top:0;left:0;overflow:hidden;' +
-    'visibility:hidden;pointer-events:none;box-sizing:border-box;';
-  mirror.style.width = ta.clientWidth + 'px';
-  mirror.textContent = ta.value.slice(0, start);
-  const marker = document.createElement('span');
-  marker.textContent = '\u200b';
-  mirror.appendChild(marker);
-  ta.parentElement.appendChild(mirror);
-
-  let target;
-  try {
-    const lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.2 || 20;
-    target = marker.offsetTop + lh / 2 - ta.clientHeight / 2;
-  } finally {
-    mirror.remove();
-  }
-  const max = Math.max(0, ta.scrollHeight - ta.clientHeight);
-  ta.scrollTop = Math.min(max, Math.max(0, target));
-}
-
-/* Позиция символа в текстовых узлах предпросмотра */
-function previewPoint(parts, offset) {
-  if (!parts.length) return null;
-  for (const p of parts) {
-    if (offset <= p.start + p.len) {
-      return { node: p.node, offset: Math.max(0, Math.min(p.len, offset - p.start)) };
-    }
-  }
-  const last = parts[parts.length - 1];
-  return { node: last.node, offset: last.len };
-}
-
-/* В предпросмотре нет привязки к исходнику: берём тот же по счёту
-   фрагмент в видимом тексте. Если разметка его съела — скроллим
-   пропорционально позиции в исходнике. */
-function revealPreviewMatch(tab, start) {
-  const pw = tab.el.pw, body = tab.el.preview;
-  const q = findInput.value;
-  if (!pw || !body || !q || !pw.clientHeight || pw.offsetParent === null) return;
-
-  const parts = [];
-  let text = '';
-  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+/* прокрутить редактор так, чтобы совпадение оказалось посередине */
+function revealEditorMatch(tab, start) {
+  const ta = tab.el.ta;
+  if (!ta.clientHeight) return;
+  paintHl(tab);
+  const v = ta.value, ls = v.lastIndexOf('\n', start - 1) + 1;
+  let line = 0, i = -1;
+  while ((i = v.indexOf('\n', i + 1)) !== -1 && i < start) line++;
+  const row = tab.el.hl.children[line];
+  if (!row) return;
+  /* внутри длинной строки ищем нужный визуальный ряд */
+  let col = start - ls, top = row.offsetTop;
+  const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
   let node;
   while ((node = walker.nextNode())) {
-    if (!node.nodeValue) continue;
+    if (col < node.nodeValue.length) {
+      const range = document.createRange();
+      range.setStart(node, col);
+      range.setEnd(node, col + 1);
+      top += range.getBoundingClientRect().top - row.getBoundingClientRect().top;
+      break;
+    }
+    col -= node.nodeValue.length;
+  }
+  ta.scrollTop = top - ta.clientHeight / 2;
+  tab.el.pre.scrollTop = ta.scrollTop;
+}
+
+/* в предпросмотре берём тот же по счёту фрагмент видимого текста */
+function revealPreviewMatch(tab, start) {
+  const pw = tab.el.pw, q = findInput.value;
+  if (!q || !pw.clientHeight) return;
+  const parts = [];
+  let text = '';
+  const walker = document.createTreeWalker(tab.el.preview, NodeFilter.SHOW_TEXT);
+  let node;
+  while ((node = walker.nextNode())) {
     parts.push({ node, start: text.length, len: node.nodeValue.length });
     text += node.nodeValue;
   }
-
-  const needle = state.find.caseSensitive ? q : q.toLowerCase();
-  const hay = state.find.caseSensitive ? text : text.toLowerCase();
-  const ordinal = Math.max(1, state.find.matches.indexOf(start) + 1);
+  const needle = fold(q), hay = fold(text);
   let pos = -1, from = 0;
-  for (let i = 0; i < ordinal; i++) {
+  for (let i = 0; i <= state.find.matches.indexOf(start); i++) {
     pos = hay.indexOf(needle, from);
     if (pos === -1) break;
-    from = pos + Math.max(1, needle.length);
+    from = pos + needle.length;
   }
-
   if (pos === -1) {
-    const max = Math.max(0, pw.scrollHeight - pw.clientHeight);
-    pw.scrollTop = (start / Math.max(1, tab.el.ta.value.length)) * max;
+    pw.scrollTop = start / Math.max(1, value(tab).length) * (pw.scrollHeight - pw.clientHeight);
     return;
   }
-
-  const a = previewPoint(parts, pos);
-  const b = previewPoint(parts, pos + needle.length);
-  if (!a || !b) return;
+  const point = off => {
+    const p = parts.find(x => off <= x.start + x.len) || parts[parts.length - 1];
+    return [p.node, Math.max(0, Math.min(p.len, off - p.start))];
+  };
   const range = document.createRange();
-  range.setStart(a.node, a.offset);
-  range.setEnd(b.node, b.offset);
-
-  const rect = range.getClientRects()[0] || range.startContainer.parentElement.getBoundingClientRect();
-  const box = pw.getBoundingClientRect();
-  pw.scrollTop += rect.top - box.top - Math.max(12, (pw.clientHeight - rect.height) / 2);
-
-  const sel = window.getSelection();
-  if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+  range.setStart(...point(pos));
+  range.setEnd(...point(pos + needle.length));
+  const rect = range.getBoundingClientRect(), box = pw.getBoundingClientRect();
+  pw.scrollTop += rect.top - box.top - (pw.clientHeight - rect.height) / 2;
+  if (window.CSS && CSS.highlights) CSS.highlights.set('found', new Highlight(range));
 }
 
 function findNext(dir) {
@@ -911,53 +1181,87 @@ function findNext(dir) {
   if (!t || !state.find.open) return;
   computeMatches();
   const m = state.find.matches;
-  if (!m.length) { state.find.idx = -1; $('#findCount').textContent = '0'; return; }
+  if (!m.length) { state.find.idx = -1; updateFindCount(); return; }
   const ta = t.el.ta;
-  const from = dir > 0 ? ta.selectionEnd : ta.selectionStart - 1;
   let idx;
   if (dir > 0) {
-    idx = m.findIndex(p => p >= from);
+    idx = m.findIndex(p => p >= (state.find.idx < 0 ? ta.selectionStart : ta.selectionEnd));
     if (idx === -1) idx = 0;
   } else {
-    idx = -1;
-    for (let i = m.length - 1; i >= 0; i--) { if (m[i] < from) { idx = i; break; } }
+    idx = m.length - 1;
+    while (idx >= 0 && m[idx] >= ta.selectionStart) idx--;
     if (idx === -1) idx = m.length - 1;
   }
+  selectMatch(t, idx);
+}
+
+function selectMatch(t, idx) {
+  const ta = t.el.ta, s = state.find.matches[idx];
+  const back = findbar.contains(document.activeElement) ? document.activeElement : findInput;
   state.find.idx = idx;
-  const s = m[idx], e = s + findInput.value.length;
-  ta.blur();
-  ta.focus();
-  ta.setSelectionRange(s, e);
-  updateStatus(t);
-  revealEditorMatch(ta, s);
-  t.el.pre.scrollTop = ta.scrollTop;
-  t.el.pre.scrollLeft = ta.scrollLeft;
-  if (t.viewMode === 'split') {
-    requestSync(t);
-    // синхронизация сплита идёт в rAF — прокрутка к совпадению должна быть после неё
-    requestAnimationFrame(() => revealPreviewMatch(t, s));
-  } else if (t.viewMode === 'preview') {
-    revealPreviewMatch(t, s);
-  }
+  if (t.viewMode !== 'preview') ta.focus({ preventScroll: true });
+  ta.setSelectionRange(s, s + findInput.value.length);
+  if (t.viewMode !== 'preview') revealEditorMatch(t, s);
+  if (t.viewMode === 'split') requestAnimationFrame(() => requestAnimationFrame(() => revealPreviewMatch(t, s)));
+  else if (t.viewMode === 'preview') revealPreviewMatch(t, s);
+  updatePos(t);
   updateFindCount();
-  findInput.focus();
+  back.focus({ preventScroll: true });
+}
+
+function replaceOne() {
+  const t = activeTab();
+  if (!t) return;
+  if (t.viewMode === 'preview') setMode(t, 'split');
+  const ta = t.el.ta, s = ta.selectionStart, e = ta.selectionEnd;
+  if (findInput.value && fold(ta.value.slice(s, e)) === fold(findInput.value)) {
+    replaceRange(t, s, e, replaceInput.value, s + replaceInput.value.length);
+    state.find.idx = -1;
+    replaceInput.focus();
+  }
+  findNext(1);
+}
+
+function replaceAll() {
+  const t = activeTab();
+  if (!t) return;
+  computeMatches();
+  const m = state.find.matches, n = m.length, len = findInput.value.length;
+  if (!n) { toast('Нечего заменять'); return; }
+  if (t.viewMode === 'preview') setMode(t, 'split');
+  const v = value(t);
+  let out = '', last = m[0];
+  for (const i of m) { out += v.slice(last, i) + replaceInput.value; last = i + len; }
+  replaceRange(t, m[0], last, out);          // один шаг отмены
+  replaceInput.focus();
+  updateFindCount();
+  toast('Заменено: ' + n, 'ok');
 }
 
 /* ============================================================
-   10. Модальные окна
+   11. Модальные окна — по одному, по очереди
    ============================================================ */
 const overlay = $('#overlay');
+let modalQueue = Promise.resolve();
 
-function showModal({ title, bodyHTML, buttons }) {
-  return new Promise(resolve => {
-    $('#modalTitle').textContent = title;
-    const body = $('#modalBody');
-    body.innerHTML = bodyHTML;
-    const act = $('#modalActions');
+function showModal(opts) {
+  const run = () => new Promise(resolve => {
+    $('#modalTitle').textContent = opts.title;
+    const body = $('#modalBody'), act = $('#modalActions');
+    body.innerHTML = opts.bodyHTML;
+    body.scrollTop = 0;
     act.innerHTML = '';
+    const back = document.activeElement;
     overlay.hidden = false;
-    const done = v => { overlay.hidden = true; body.innerHTML = ''; act.innerHTML = ''; resolve(v); };
-    buttons.forEach(b => {
+    const done = v => {
+      overlay._close = null;
+      overlay.hidden = true;
+      body.innerHTML = '';
+      act.innerHTML = '';
+      if (back && back.isConnected) back.focus({ preventScroll: true });
+      resolve(v);
+    };
+    opts.buttons.forEach(b => {
       const btn = el('button', 'btn' + (b.cls ? ' ' + b.cls : ''), b.label);
       btn.addEventListener('click', () => done(b.value));
       act.appendChild(btn);
@@ -966,13 +1270,15 @@ function showModal({ title, bodyHTML, buttons }) {
     const first = act.querySelector('.btn-primary') || act.querySelector('.btn');
     if (first) first.focus();
   });
+  const result = modalQueue.then(run);
+  modalQueue = result.catch(() => {});
+  return result;
 }
 
 function confirmUnsaved(name) {
   return showModal({
     title: 'Несохранённые изменения',
-    bodyHTML: 'Файл <b></b> был изменён. Сохранить перед закрытием?'
-      .replace('<b></b>', '<b>' + window.MD.esc(name) + '</b>'),
+    bodyHTML: 'Файл <b>' + esc(name) + '</b> был изменён. Сохранить перед закрытием?',
     buttons: [
       { label: 'Отмена', value: 'cancel' },
       { label: 'Не сохранять', value: 'discard' },
@@ -981,37 +1287,153 @@ function confirmUnsaved(name) {
   });
 }
 
+const HOTKEYS = [
+  ['Ctrl+T / Ctrl+N', 'новый файл'],
+  ['Ctrl+O', 'открыть'],
+  ['Ctrl+S / Ctrl+Shift+S', 'сохранить / сохранить как'],
+  ['Ctrl+F / Ctrl+H', 'найти / заменить'],
+  ['F3 / Shift+F3', 'следующее / предыдущее'],
+  ['Ctrl+W / Ctrl+Shift+T', 'закрыть / вернуть вкладку'],
+  ['Ctrl+Tab', 'переключить вкладку'],
+  ['Ctrl+1 / 2 / 3', 'правка / сплит / вид'],
+  ['Ctrl+E', 'правка ↔ вид'],
+  ['Ctrl+Shift+O', 'оглавление'],
+  ['Ctrl+B / I / K', 'жирный / курсив / ссылка'],
+  ['Ctrl+колесо, Ctrl+ +/−/0', 'размер шрифта'],
+  ['Tab / Shift+Tab', 'отступ в списках'],
+  ['F11', 'во весь экран']
+];
+
 function showAbout() {
-  const mascot = document.querySelector('.empty .mascot');
-  const rows = [
-    ['Ctrl+N / Ctrl+O', 'новый файл / открыть'],
-    ['Ctrl+S / Ctrl+Shift+S', 'сохранить / сохранить как'],
-    ['Ctrl+F', 'найти (Enter — дальше, Shift+Enter — назад)'],
-    ['Ctrl+W', 'закрыть вкладку'],
-    ['Ctrl+Tab', 'переключить вкладку'],
-    ['Ctrl+1 / 2 / 3', 'правка / сплит / вид'],
-    ['Ctrl+колесо', 'размер шрифта'],
-    ['Tab / Shift+Tab', 'отступ в списках']
-  ];
-  const hot = rows.map(r =>
-    '<tr><td><kbd>' + r[0] + '</kbd></td><td>' + r[1] + '</td></tr>').join('');
+  if (!overlay.hidden) return;
   showModal({
     title: 'О программе',
-      bodyHTML:
-      '<div class="about-hero">' +
-      '<div class="mascot-wrap">' + (mascot ? mascot.outerHTML : '') + '</div>' +
-      '<div class="about-name">Морячок <span style="opacity:.5">v1.1</span></div>' +
+    bodyHTML:
+      '<div class="about-hero">' + window.SAILOR.full() +
+      '<div class="about-name">Морячок <span style="opacity:.5">v' + VERSION + '</span></div>' +
       '<div class="about-sub">судовой журнал для Markdown · ★</div></div>' +
       '<p>Просто блокнот с вкладками, который понимает Markdown: файлы лежат там, куда вы их сохранили, — никаких облаков и аккаунтов. Полный вперёд, товарищ!</p>' +
-      '<table class="hotkeys">' + hot + '</table>' +
+      '<table class="hotkeys">' + HOTKEYS.map(r =>
+        '<tr><td><kbd>' + r[0] + '</kbd></td><td>' + r[1] + '</td></tr>').join('') + '</table>' +
       '<p class="about-sub" style="margin-top:12px">Сделан на Neutralino.js и чистом JavaScript — ни одного лишнего мегабайта. Семь футов под килем!</p>' +
+      '<p class="about-sub">Лицо морячка — набор Avataaars (Пабло Стэнли). Словарь — по статье Википедии «Морские термины», CC BY-SA 4.0.</p>' +
       '<p class="about-thanks">Спасибо сказать <b>@vnvax</b></p>',
     buttons: [{ label: 'Отлично', value: 'ok', cls: 'btn-primary' }]
   });
 }
 
 /* ============================================================
-   11. Меню
+   12. Урок морского дела на пустой вкладке
+   ============================================================ */
+const dict = { list: window.DICT.STARTER, full: false, order: [], pos: 0, busy: false, tried: false };
+
+function setTerms(list, full) {
+  dict.list = list;
+  dict.full = full;
+  dict.order = list.map((_, i) => i);
+  for (let i = list.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [dict.order[i], dict.order[j]] = [dict.order[j], dict.order[i]];
+  }
+  dict.pos = 0;
+  showTerm(0);
+}
+
+/* термин меняется только по щелчку */
+function showTerm(step) {
+  const n = dict.order.length;
+  dict.pos = (dict.pos + step + n) % n;
+  const [word, text, note] = dict.list[dict.order[dict.pos]];
+  $('#termWord').textContent = word;
+  $('#termText').textContent = text;
+  $('#termNote').textContent = note || '';
+  $('#termNum').textContent = (dict.pos + 1) + ' / ' + n;
+  $('#termText').scrollTop = 0;
+  $('#termLoad').hidden = dict.full;
+}
+
+async function loadFullDict(byHand) {
+  if (dict.busy) return;
+  dict.busy = true;
+  dict.tried = true;
+  $('#termLoad').textContent = 'Загружаю…';
+  try {
+    const list = await window.DICT.download();
+    await stSet('dict', list);
+    setTerms(list, true);
+    toast('Словарь загружен: ' + list.length + ' ' + plural(list.length, 'термин', 'термина', 'терминов'), 'ok', 3500);
+  } catch (e) {
+    if (byHand) toast('Не получилось скачать словарь — проверьте интернет', 'err', 3500);
+  }
+  $('#termLoad').textContent = 'Весь словарь';
+  dict.busy = false;
+}
+
+/* виден, когда вкладок нет или открыт новый пустой лист */
+function updateEmpty() {
+  const t = activeTab();
+  const show = !t || (isBlank(t) && !t.writing);
+  emptyState.hidden = !show;
+  emptyState.classList.toggle('over', !!t);
+  /* полный словарь забираем один раз, в приложении — молча */
+  if (show && NATIVE && !dict.full && !dict.tried) loadFullDict(false);
+}
+
+/* «Новый»: сразу чистый лист с курсором */
+function startWriting() {
+  if (!activeTab()) newFile();
+  const t = activeTab();
+  t.writing = true;
+  if (t.viewMode === 'preview') setMode(t, 'edit');
+  updateEmpty();
+  t.el.ta.focus();
+}
+
+/* ============================================================
+   Всплывающие подсказки в стиле приложения
+   ============================================================ */
+function bindTips() {
+  const tip = el('div', 'tip');
+  tip.hidden = true;
+  document.body.appendChild(tip);
+  let timer = null, owner = null;
+
+  const hide = () => { clearTimeout(timer); tip.hidden = true; };
+  const show = () => {
+    if (!owner || !owner.isConnected || !owner.dataset.tip) return;
+    const m = owner.dataset.tip.match(/^(.*?)\s*\(((?:Ctrl|Shift|F\d|Esc|Enter)[^)]*)\)$/);
+    tip.textContent = m ? m[1] : owner.dataset.tip;
+    if (m) {
+      const k = el('kbd');
+      k.textContent = m[2];
+      tip.appendChild(k);
+    }
+    tip.hidden = false;
+    tip.style.left = tip.style.top = '0px';
+    const r = owner.getBoundingClientRect(), box = tip.getBoundingClientRect();
+    tip.style.left = Math.max(8, Math.min(r.left + r.width / 2 - box.width / 2, innerWidth - box.width - 8)) + 'px';
+    tip.style.top = (r.bottom + 8 + box.height > innerHeight ? r.top - box.height - 8 : r.bottom + 8) + 'px';
+  };
+
+  document.addEventListener('pointerover', e => {
+    const n = e.target.closest && e.target.closest('[title], [data-tip]');
+    /* системную подсказку убираем: title переезжает в data-tip */
+    if (n && n.hasAttribute('title')) {
+      n.dataset.tip = n.getAttribute('title');
+      n.removeAttribute('title');
+    }
+    if (n === owner) return;
+    hide();
+    owner = n;
+    if (n) timer = setTimeout(show, 350);
+  });
+  for (const ev of ['pointerdown', 'keydown', 'wheel']) document.addEventListener(ev, hide, { capture: true, passive: true });
+  window.addEventListener('blur', hide);
+  document.documentElement.addEventListener('pointerleave', () => { hide(); owner = null; });
+}
+
+/* ============================================================
+   13. Меню
    ============================================================ */
 const menuEl = $('#menu');
 let menuClose = null;
@@ -1026,16 +1448,11 @@ function openMenu(items, x, y) {
 
   for (const it of items) {
     if (it === '-') { menuEl.appendChild(el('div', 'mi-sep')); continue; }
-    if (it.head) { menuEl.appendChild(el('div', 'mi-head', it.head)); continue; }
-    const mi = el('div', 'mi' + (it.disabled ? ' disabled' : ''));
-    const left = el('span', '');
-    left.style.minWidth = '0';
-    if (it.checked) mi.innerHTML = CHECK;
-    if (it.label) {
-      const lab = el('span', '', '');
-      lab.textContent = it.label;
-      left.appendChild(lab);
-    }
+    if (it.head) { menuEl.appendChild(el('div', 'mi-head', esc(it.head))); continue; }
+    const mi = el('div', 'mi' + (it.disabled ? ' disabled' : ''), it.checked ? CHECK : '');
+    const left = el('span', 'mi-label');
+    if (it.indent) left.style.paddingLeft = it.indent * 14 + 'px';
+    left.textContent = it.label;
     if (it.sub) {
       const sub = el('span', 'mi-path');
       sub.textContent = it.sub;
@@ -1047,28 +1464,20 @@ function openMenu(items, x, y) {
       h.textContent = it.hint;
       mi.appendChild(h);
     }
-    if (!it.disabled && it.action) {
-      mi.addEventListener('click', () => { closeMenu(); it.action(); });
-    }
+    if (!it.disabled) mi.addEventListener('click', () => { closeMenu(); it.action(); });
     menuEl.appendChild(mi);
   }
 
   const r = menuEl.getBoundingClientRect();
-  const vw = window.innerWidth, vh = window.innerHeight;
-  if (x + r.width > vw - 8) x = Math.max(8, vw - r.width - 8);
-  if (y + r.height > vh - 8) y = Math.max(8, y - r.height);
-  menuEl.style.left = x + 'px';
-  menuEl.style.top = y + 'px';
+  menuEl.style.left = Math.max(8, Math.min(x, window.innerWidth - r.width - 8)) + 'px';
+  menuEl.style.top = Math.max(8, Math.min(y, window.innerHeight - r.height - 8)) + 'px';
 
   const onDown = e => { if (!menuEl.contains(e.target)) closeMenu(); };
-  const onKey = e => { if (e.key === 'Escape') closeMenu(); };
-  setTimeout(() => document.addEventListener('mousedown', onDown), 0);
-  document.addEventListener('keydown', onKey, true);
+  document.addEventListener('mousedown', onDown, true);
   menuClose = () => {
     menuEl.hidden = true;
     menuEl.innerHTML = '';
-    document.removeEventListener('mousedown', onDown);
-    document.removeEventListener('keydown', onKey, true);
+    document.removeEventListener('mousedown', onDown, true);
     menuClose = null;
   };
 }
@@ -1078,18 +1487,22 @@ function openMainMenu(anchor) {
   const items = [];
   if (state.recents.length) {
     items.push({ head: 'Недавние файлы' });
-    state.recents.slice(0, 7).forEach(p => {
-      items.push({
-        label: basename(p),
-        sub: dirname(p),
-        action: () => loadFile(p).then(t => {
-          if (!t) { state.recents = state.recents.filter(x => x !== p); savePrefs(); }
-        })
-      });
-    });
+    state.recents.slice(0, 7).forEach(p => items.push({
+      label: basename(p),
+      sub: dirname(p),
+      action: () => loadFile(p).then(t => {
+        if (!t) { state.recents = state.recents.filter(x => x !== p); savePrefs(); }
+      })
+    }));
     items.push('-');
   }
+  const t = activeTab();
   items.push(
+    { label: 'Сохранить как…', hint: 'Ctrl+Shift+S', disabled: !t, action: () => saveActive(true) },
+    { label: 'Заменить…', hint: 'Ctrl+H', disabled: !t, action: () => openFind(true) },
+    { label: 'Вернуть закрытую вкладку', hint: 'Ctrl+Shift+T', disabled: !state.closed.length, action: reopenTab },
+    { label: 'Экспорт в HTML…', disabled: !t, action: exportHTML },
+    '-',
     {
       label: 'Автосохранение',
       hint: state.autosave ? 'вкл' : 'выкл',
@@ -1097,6 +1510,7 @@ function openMainMenu(anchor) {
       action: () => {
         state.autosave = !state.autosave;
         savePrefs();
+        if (state.autosave) state.tabs.forEach(x => { if (x.path && isDirty(x)) saveTab(x, false, true); });
         toast(state.autosave ? 'Автосохранение включено. Так точно!' : 'Автосохранение выключено', 'ok');
       }
     },
@@ -1106,19 +1520,14 @@ function openMainMenu(anchor) {
       checked: state.rememberPos,
       action: async () => {
         state.rememberPos = !state.rememberPos;
-        if (state.rememberPos) {
-          stashCursor();
-          toast('Положение курсора и размер окна теперь запоминаются', 'ok');
-        } else {
-          state.win = null;
-          state.openPos = {};
-          state.cursorPos = {};
-          toast('Теперь файлы всегда открываются сначала', 'ok');
-        }
-        await flushPositions();
+        if (!state.rememberPos) state.win = null;
+        toast(state.rememberPos ? 'Положение курсора и размер окна теперь запоминаются'
+                                : 'Теперь файлы всегда открываются сначала', 'ok');
+        await rememberWindowState();
+        await savePrefs();
+        await saveSessionNow();
       }
     },
-    { label: 'Экспорт в HTML…', hint: 'готовая страница', action: exportHTML },
     '-',
     { label: 'О программе', action: showAbout }
   );
@@ -1133,8 +1542,9 @@ function openTabMenu(tab, x, y) {
       disabled: state.tabs.length < 2,
       action: async () => {
         for (const t of [...state.tabs]) {
-          if (t.id !== tab.id) { activateTab(tab.id); await closeTab(t.id); }
+          if (t !== tab && !(await closeTab(t.id))) return;
         }
+        activateTab(tab.id);
       }
     },
     '-',
@@ -1148,35 +1558,33 @@ function openTabMenu(tab, x, y) {
         } catch (e) { toast('Не получилось скопировать', 'err'); }
       }
     },
-    {
-      label: 'Показать в папке',
-      disabled: !tab.path,
-      action: () => NL.os.open(dirname(tab.path))
-    }
+    { label: 'Показать в папке', disabled: !tab.path, action: () => NL.os.open(dirname(tab.path)) }
   ], x, y);
 }
 
 /* ============================================================
-   12. Экспорт в HTML
+   14. Экспорт в HTML
    ============================================================ */
 const EXPORT_CSS = 'body{max-width:820px;margin:40px auto;padding:0 26px;font-family:\'Segoe UI\',system-ui,sans-serif;line-height:1.7;color:#2A241B;background:#F4ECDA}h1{border-bottom:3px solid #2A241B;padding-bottom:.25em}h2{border-bottom:2.5px solid #2A241B;padding-bottom:.2em}code{background:#E9DFC6;border:2px solid #2A241B;border-radius:4px;padding:1px 5px;font-size:.88em}pre{background:#E9DFC6;border:2.5px solid #2A241B;border-radius:7px;padding:14px 17px;overflow-x:auto}pre code{border:none;background:none;padding:0}blockquote{border-left:6px solid #25448C;background:#EFE6CE;margin:.9em 0;padding:10px 18px;border-radius:0 6px 6px 0}table{border-collapse:collapse}th,td{border:2.5px solid #2A241B;padding:7px 12px}th{background:#25448C;color:#F4ECDA}img{max-width:100%;border:3px solid #2A241B;border-radius:6px}hr{border:none;border-top:3px dashed #2A241B;opacity:.5;width:55%;margin:1.6em auto}mark{background:#E5A63C;padding:0 3px}del{opacity:.55}a{color:#25448C}li.task{list-style:none;margin-left:-1.45em}input[type=checkbox]{appearance:none;width:17px;height:17px;border:2.5px solid #2A241B;border-radius:4px;vertical-align:-3px;margin-right:7px;position:relative}input[type=checkbox]:checked{background:#4E9A6A}input[type=checkbox]:checked::after{content:\'\';position:absolute;left:3.5px;top:0;width:6px;height:10px;border:solid #F4ECDA;border-width:0 3px 3px 0;transform:rotate(42deg)}';
 
 async function exportHTML() {
   const t = activeTab();
   if (!t) return;
+  const title = t.name.replace(/\.[^.]+$/, '');
   let p;
   try {
     p = await NL.os.showSaveDialog('Экспорт в HTML', {
       filters: [{ name: 'HTML', extensions: ['html'] }],
-      defaultPath: t.name.replace(/\.[^.]+$/, '') + '.html'
+      defaultPath: (t.path ? t.path.replace(/\.[^\\/.]+$/, '') : title) + '.html'
     });
   } catch (e) { p = null; }
   if (!p) return;
+  if (!/\.html?$/i.test(p)) p += '.html';
   const html = '<!DOCTYPE html>\n<html lang="ru">\n<head>\n<meta charset="UTF-8">\n' +
     '<meta name="viewport" content="width=device-width, initial-scale=1">\n' +
-    '<title>' + window.MD.esc(t.name.replace(/\.[^.]+$/, '')) + ' — Морячок</title>\n' +
+    '<title>' + esc(title) + ' — Морячок</title>\n' +
     '<style>' + EXPORT_CSS + '</style>\n</head>\n<body>\n' +
-    window.MD.render(t.el.ta.value) + '\n</body>\n</html>\n';
+    window.MD.render(value(t)) + '\n</body>\n</html>\n';
   try {
     await NL.filesystem.writeFile(p, html);
     toast('HTML сохранён: ' + basename(p), 'ok');
@@ -1186,12 +1594,13 @@ async function exportHTML() {
 }
 
 /* ============================================================
-   13. Настройки и сессия
+   15. Настройки, окно и сессия
    ============================================================ */
-async function savePrefs() {
+function savePrefs() {
   return stSet('prefs', {
     theme: state.theme,
     zoom: state.zoom,
+    split: state.split,
     autosave: state.autosave,
     recents: state.recents,
     welcomeShown: state.welcomeShown,
@@ -1199,32 +1608,26 @@ async function savePrefs() {
     win: state.rememberPos ? state.win : null
   });
 }
+const savePrefsDebounced = debounce(savePrefs, 400);
 
-/* ============================================================
-   13.1 Состояние окна: первый запуск — во весь экран,
-        дальше помним размер и положение
-   ============================================================ */
 async function restoreWindowState() {
   if (!NATIVE) return;
-  const w = state.restorePos && state.win ? state.win : {};
+  const w = state.rememberPos && state.win ? state.win : {};
   const hasSize = w.w >= 420 && w.h >= 320;
   const hasPos = Number.isFinite(w.x) && Number.isFinite(w.y) && w.x > -30000 && w.y > -30000;
   try {
-    /* Сначала задаём «нормальные» границы окна (при hidden окно стоит в служебной
-       координате), чтобы разворот/восстановление работали осмысленно. */
+    /* сначала «нормальные» границы, чтобы разворот и восстановление работали */
     await NL.window.setSize(hasSize ? { width: w.w, height: w.h } : { width: 1000, height: 640 });
     if (hasPos) await NL.window.move(w.x, w.y);
     else await NL.window.center();
   } catch (e) {}
-  if (!state.win || w.max) {
+  if (!(state.rememberPos && state.win) || w.max) {
     try { await NL.window.maximize(); } catch (e) {}
   }
 }
 
 async function rememberWindowState() {
-  if (!NATIVE) return;
-  /* Без галочки положение и размер не сохраняются. */
-  if (!state.rememberPos) return;
+  if (!NATIVE || !state.rememberPos) return;
   try {
     if (await NL.window.isMaximized()) {
       state.win = Object.assign({}, state.win || {}, { max: true });
@@ -1232,110 +1635,72 @@ async function rememberWindowState() {
     }
     const p = await NL.window.getPosition();
     const s = await NL.window.getSize();
-    if (p && s && s.width >= 420 && s.height >= 320 &&
-        Number.isFinite(p.x) && Number.isFinite(p.y) && p.x > -30000 && p.y > -30000) {
+    if (p && s && s.width >= 420 && s.height >= 320 && p.x > -30000 && p.y > -30000) {
       state.win = { x: p.x, y: p.y, w: s.width, h: s.height, max: false };
     }
   } catch (e) {}
 }
 
 async function saveSessionNow() {
+  if (state.restoring) return;                 // недогруженная сессия не затирает полную
   const tabs = state.tabs.map(t => {
     const o = { path: t.path, name: t.name, viewMode: t.viewMode };
-    if (isDirty(t) && t.el.ta.value.length < 512000) o.draft = t.el.ta.value;
-    if (!t.path && isDirty(t)) o.content = t.el.ta.value;
+    if (isDirty(t)) {
+      if (t.path) o.draft = value(t);
+      else o.content = value(t);
+    } else if (!t.path && value(t)) {
+      o.content = value(t);
+      o.clean = true;
+    } else if (!t.path) o.content = '';
     if (state.rememberPos) {
       o.pos = t.el.ta.selectionStart;
-      o.scroll = t.el.ta.scrollTop;
+      o.scroll = t.el.ta.clientHeight ? t.el.ta.scrollTop : t.applyScroll || 0;
     }
     return o;
   });
-  state.sessionSaved = true;
-  await stSet('session', { active: state.active, tabs });
+  await stSet('session', { activeIndex: state.tabs.findIndex(t => t.id === state.active), tabs });
+}
+const saveSession = debounce(saveSessionNow, 400, 2000);
+
+function applyPosition(t, st) {
+  if (!state.rememberPos || st.pos === undefined) return;
+  const p = Math.min(Math.max(0, st.pos || 0), value(t).length);
+  t.el.ta.setSelectionRange(p, p);
+  t.applyScroll = st.scroll || 0;
 }
 
-const saveSession = debounce(saveSessionNow, 500);
-
-/* Позицию курсора и прокрутку храним в двух слайдах: при открытии (второй
-   запуск) берём позицию, которую пользователь оставил в предыдущем запуске. */
-function applyOpenPosition(t, pos, scroll) {
-  if (!state.rememberPos) return;
-  const ta = t.el.ta;
-  const p = Math.min(Math.max(0, pos || 0), ta.value.length);
-  ta.setSelectionRange(p, p);
-  ta.scrollTop = scroll || 0;
-  t.el.pre.scrollTop = ta.scrollTop;
-  updateStatus(t);
-  if (t.viewMode === 'split') requestSync(t);
-}
-
-function stashCursor() {
-  if (!state.rememberPos) return;
-  for (const t of state.tabs) {
-    state.cursorPos[t.path || t.name] = { pos: t.el.ta.selectionStart, scroll: t.el.ta.scrollTop };
-  }
-}
-
-function captureOpenPositions() {
-  if (!state.rememberPos) return;
-  for (const t of state.tabs) {
-    const key = t.path || t.name;
-    const saved = state.cursorPos[key];
-    if (saved) {
-      state.openPos[key] = saved;
-      delete state.cursorPos[key];
-    }
-  }
-}
-
-async function flushPositions() {
-  captureOpenPositions();
-  await savePrefs();
-  await saveSessionNow();
-}
-
-/* Сохраняем курсор перед перезагрузкой вкладки — она происходит значимо
-   реже, чем ввод, и к тому моменту позиция уже активна. */
-window.addEventListener('beforeunload', () => { stashCursor(); captureOpenPositions(); });
-
-/* Возвращает true, если сохранённая сессия существует (даже пустая: вкладки
-   были закрыты пользователем и не должны восстанавливаться «сами собой»). */
+/* true — если сохранённая сессия есть (даже пустая) */
 async function restoreSession() {
   const s = await stGet('session');
-  state.sessionSaved = !!s;
   if (!s || !Array.isArray(s.tabs)) return false;
-  for (const st of s.tabs) {
-    if (st.path) {
-      let raw;
-      try { raw = await NL.filesystem.readFile(st.path); } catch (e) { continue; }
-      const disk = normalizeText(raw);
-      const draft = st.draft !== undefined ? normalizeText(st.draft) : undefined;
-      const hasDraft = draft !== undefined && draft !== disk;
-      const t = newTab({
-        path: st.path,
-        name: basename(st.path),
-        content: hasDraft ? draft : disk,
-        eol: detectEol(raw),
-        bom: /^\uFEFF/.test(String(raw)),
-        viewMode: st.viewMode || 'preview'
+  /* файлы читаем все разом */
+  const docs = await Promise.all(s.tabs.map(st => st.path ? readDoc(st.path).catch(() => null) : null));
+  const made = [];
+  s.tabs.forEach((st, i) => {
+    let t = null;
+    const doc = docs[i];
+    if (st.path && doc) {
+      const disk = normalizeText(doc.raw);
+      t = newTab({
+        path: st.path, name: basename(st.path), content: doc.raw, enc: doc.enc,
+        viewMode: st.viewMode || 'preview', background: true
       });
-      applyOpenPosition(t, st.pos, st.scroll);
-      if (hasDraft) {
-        t.savedContent = disk;
-        updateTabUI(t);
-      }
-    } else if (st.content !== undefined) {
-      const t = newTab({
-        name: st.name,
-        content: normalizeText(st.content),
-        viewMode: st.viewMode || 'preview'
-      });
-      t.savedContent = '';   // черновик никуда не сохранён — он «изменён»
-      applyOpenPosition(t, st.pos, st.scroll);
-      updateTabUI(t);
+      if (st.draft !== undefined && normalizeText(st.draft) !== disk) t.el.ta.value = normalizeText(st.draft);
+    } else if (st.path && st.draft !== undefined) {
+      /* файла нет (флешка, сеть), но правки терять нельзя */
+      t = newTab({ path: st.path, name: basename(st.path), content: st.draft, viewMode: st.viewMode, background: true });
+      t.missing = true;
+    } else if (!st.path && st.content !== undefined) {
+      t = newTab({ name: st.name, content: st.content, viewMode: st.viewMode || 'preview', background: true });
+      if (!st.clean) t.savedContent = '';
     }
-  }
-  if (state.tabs.length) activateTab(s.active && getTab(s.active) ? s.active : state.tabs[0].id);
+    if (!t) return;
+    applyPosition(t, st);
+    updateTabUI(t);
+    made[i] = t;
+  });
+  const pick = made[s.activeIndex] || state.tabs[0];
+  if (pick) activateTab(pick.id);
   return true;
 }
 
@@ -1345,110 +1710,108 @@ function applyTheme() {
   $('#iconMoon').style.display = state.theme === 'night' ? '' : 'none';
 }
 
-function applyZoom() {
-  document.documentElement.style.setProperty('--ed-font', state.zoom + 'px');
-}
-
 /* ============================================================
-   14. Перетаскивание файлов
+   16. Перетаскивание файлов и файлы из командной строки
    ============================================================ */
-const MD_EXT = /\.(md|markdown|mdown|mkd|txt)$/i;
-
 async function handleDroppedPaths(paths) {
   let opened = 0;
   for (const p of paths) {
-    if (MD_EXT.test(p)) { const t = await loadFile(p); if (t) opened++; }
+    if (MD_EXT.test(p) && await loadFile(p)) opened++;
   }
   if (!opened) toast('Перетащите .md или .txt файл', 'err');
+}
+
+function getLaunchFiles() {
+  const args = Array.isArray(window.NL_ARGS) ? window.NL_ARGS : [];
+  return args.slice(1)
+    .map(a => String(a == null ? '' : a).replace(/^"+|"+$/g, '').trim())
+    .filter(a => a && !a.startsWith('--') && MD_EXT.test(a))
+    .map(a => /^([a-zA-Z]:|[\\/])/.test(a) ? a : joinPath(window.NL_CWD || '.', a));
 }
 
 function bindDnD() {
   if (NATIVE) {
     NL.events.on('filesDropped', e => {
       const d = e.detail;
-      const files = Array.isArray(d) ? d : (d && d.files) || [];
       document.body.classList.remove('dragging');
-      handleDroppedPaths(files);
+      handleDroppedPaths(Array.isArray(d) ? d : (d && d.files) || []);
     });
   }
-  // запасной HTML5-вариант (браузер/демо)
+  /* реагируем только на файлы: перетаскивание текста в редакторе работает само */
+  const isFiles = e => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
   let depth = 0;
-  window.addEventListener('dragenter', e => { e.preventDefault(); depth++; document.body.classList.add('dragging'); });
-  window.addEventListener('dragleave', e => { e.preventDefault(); if (--depth <= 0) { depth = 0; document.body.classList.remove('dragging'); } });
-  window.addEventListener('dragover', e => e.preventDefault());
-  window.addEventListener('drop', e => {
+  const stop = () => { depth = 0; document.body.classList.remove('dragging'); };
+  window.addEventListener('dragenter', e => { if (!isFiles(e)) return; e.preventDefault(); depth++; document.body.classList.add('dragging'); });
+  window.addEventListener('dragleave', e => { if (isFiles(e) && --depth <= 0) stop(); });
+  window.addEventListener('dragover', e => { if (isFiles(e)) e.preventDefault(); });
+  window.addEventListener('drop', async e => {
+    if (!isFiles(e)) return;
     e.preventDefault();
-    depth = 0;
-    document.body.classList.remove('dragging');
-    if (NATIVE) return; // в приложении работает нативное событие
-    const files = Array.from(e.dataTransfer.files || []);
+    stop();
+    if (NATIVE) return;                        // в приложении работает нативное событие
     let opened = 0;
-    let chain = Promise.resolve();
-    files.forEach(f => {
-      chain = chain.then(() => new Promise(res => {
-        const r = new FileReader();
-        r.onload = () => {
-          if (MD_EXT.test(f.name)) {
-            newTab({ name: f.name, content: String(r.result), viewMode: 'preview' });
-            opened++;
-          }
-          res();
-        };
-        r.onerror = res;
-        r.readAsText(f);
-      }));
-    });
-    chain.then(() => { if (!opened) toast('Перетащите .md или .txt файл', 'err'); });
+    for (const f of Array.from(e.dataTransfer.files)) {
+      if (!MD_EXT.test(f.name)) continue;
+      const doc = decodeBytes(await f.arrayBuffer());
+      newTab({ name: f.name, content: doc.raw, enc: doc.enc });
+      opened++;
+    }
+    if (!opened) toast('Перетащите .md или .txt файл', 'err');
   });
 }
 
 /* ============================================================
-   15. Закрытие окна с проверкой несохранённого
+   17. Закрытие окна
    ============================================================ */
+let closing = false;
+
 async function onWindowClose() {
+  if (closing) return;
+  closing = true;
+  const discard = [];
   try {
     for (const t of [...state.tabs]) {
-      if (isDirty(t)) {
-        activateTab(t.id);
-        const r = await confirmUnsaved(t.name);
-        if (r === 'cancel') return;
-        if (r === 'save') {
-          const ok = await saveTab(t);
-          if (!ok) return;
-        }
-      }
+      if (!isDirty(t)) continue;
+      activateTab(t.id);
+      const r = await confirmUnsaved(t.name);
+      if (r === 'discard') discard.push(t);
+      else if (r !== 'save' || !(await saveTab(t))) { closing = false; return; }
     }
-  } catch (e) { /* в самом крайнем случае — просто выходим */ }
-  stashCursor();
-  captureOpenPositions();
-  try { await rememberWindowState(); await savePrefs(); } catch (e) {}
-  try { await saveSessionNow(); } catch (e) {}
+    /* «Не сохранять» значит не сохранять: черновик не должен воскреснуть */
+    for (const t of discard) {
+      if (t.path && !t.missing) t.el.ta.value = t.savedContent;
+      else await closeTab(t.id, { force: true });
+    }
+    saveSession.cancel();
+    await rememberWindowState();
+    await savePrefs();
+    await saveSessionNow();
+  } catch (e) { /* в крайнем случае просто выходим */ }
   try { await NL.app.exit(); }
-  catch (e) { try { await NL.app.killProcess(); } catch (e2) {} }
+  catch (e) { try { await NL.app.killProcess(); } catch (e2) { closing = false; } }
 }
 
 /* ============================================================
-   16. Привязка событий
+   18. Полный экран, события, клавиши
    ============================================================ */
-
 let isFullScreen = false;
 
 async function syncFullScreenUI() {
   if (!NATIVE) return;
-  try { isFullScreen = !!(await NL.window.isFullScreen()); }
-  catch (e) {}
+  try { isFullScreen = !!(await NL.window.isFullScreen()); } catch (e) {}
   const btn = $('#btnFullscreenToolbar');
-  const ia = $('#iconRestore2'), ib = $('#iconFullscreen2');
-  if (ia) ia.style.display = isFullScreen ? '' : 'none';
-  if (ib) ib.style.display = isFullScreen ? 'none' : '';
-  if (btn) {
-    btn.title = isFullScreen ? 'В оконный режим' : 'В полноэкранный режим';
-    btn.setAttribute('aria-label', btn.title);
-  }
+  $('#iconRestore2').style.display = isFullScreen ? '' : 'none';
+  $('#iconFullscreen2').style.display = isFullScreen ? 'none' : '';
+  btn.title = (isFullScreen ? 'В оконный режим' : 'Во весь экран') + ' (F11)';
+  btn.setAttribute('aria-label', btn.title);
 }
 
 async function toggleFullScreen() {
-  if (!NATIVE) return;
+  if (!NATIVE) {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else document.documentElement.requestFullscreen().catch(() => {});
+    return;
+  }
   try {
     if (isFullScreen) await NL.window.exitFullScreen();
     else await NL.window.setFullScreen();
@@ -1457,44 +1820,46 @@ async function toggleFullScreen() {
   await syncFullScreenUI();
 }
 
+function toggleTheme() {
+  state.theme = state.theme === 'day' ? 'night' : 'day';
+  applyTheme();
+  savePrefs();
+}
+
 function bindUI() {
+  $('#btnFullscreenToolbar').addEventListener('click', toggleFullScreen);
   if (NATIVE) {
-    const btnFull = $('#btnFullscreenToolbar');
-    if (btnFull) btnFull.addEventListener('click', toggleFullScreen);
     NL.events.on('windowFullScreenEnter', syncFullScreenUI);
     NL.events.on('windowFullScreenExit', syncFullScreenUI);
     syncFullScreenUI();
   }
-
   $('#btnNewTab').addEventListener('click', newFile);
   $('#btnNew').addEventListener('click', newFile);
   $('#btnOpen').addEventListener('click', openDialog);
   $('#btnSave').addEventListener('click', () => saveActive());
   $('#emptyOpen').addEventListener('click', openDialog);
-  $('#emptyNew').addEventListener('click', newFile);
-
+  $('#emptyNew').addEventListener('click', startWriting);
+  $('#tabs').addEventListener('dblclick', e => { if (e.target === tabsBar) newFile(); });
   document.querySelectorAll('#viewMode .sbtn').forEach(b => {
-    b.addEventListener('click', () => setModeForActive(b.dataset.mode));
+    b.addEventListener('click', () => setMode(activeTab(), b.dataset.mode));
   });
-
-  $('#btnFind').addEventListener('click', openFind);
-  $('#btnTheme').addEventListener('click', () => {
-    state.theme = state.theme === 'day' ? 'night' : 'day';
-    applyTheme();
-    savePrefs();
-  });
-  $('#btnMenu').addEventListener('click', e => {
-    e.stopPropagation();
-    const r = e.currentTarget.getBoundingClientRect();
-    openMainMenu(e.currentTarget);
-  });
+  $('#btnFind').addEventListener('click', () => openFind());
+  $('#btnOutline').addEventListener('click', openOutline);
+  $('#btnTheme').addEventListener('click', toggleTheme);
+  $('#btnMenu').addEventListener('click', e => openMainMenu(e.currentTarget));
   $('#mascotMini').addEventListener('click', showAbout);
+  $('#heroMascot').addEventListener('click', () => showTerm(1));
+  $('#termNext').addEventListener('click', () => showTerm(1));
+  $('#termPrev').addEventListener('click', () => showTerm(-1));
+  $('#termLoad').addEventListener('click', () => loadFullDict(true));
+  $('#termSource').addEventListener('click', () => NL.os.open(window.DICT.PAGE));
 
-  /* поиск */
   findInput.addEventListener('input', () => { state.find.idx = -1; updateFindCount(); });
   findInput.addEventListener('keydown', e => {
     if (e.key === 'Enter') { e.preventDefault(); findNext(e.shiftKey ? -1 : 1); }
-    if (e.key === 'Escape') closeFind();
+  });
+  replaceInput.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); replaceOne(); }
   });
   $('#findCase').addEventListener('click', () => {
     state.find.caseSensitive = !state.find.caseSensitive;
@@ -1504,11 +1869,11 @@ function bindUI() {
   $('#findPrev').addEventListener('click', () => findNext(-1));
   $('#findNextBtn').addEventListener('click', () => findNext(1));
   $('#findClose').addEventListener('click', closeFind);
+  $('#replaceOne').addEventListener('click', replaceOne);
+  $('#replaceAll').addEventListener('click', replaceAll);
 
-  /* модальные окна */
   overlay.addEventListener('mousedown', e => { if (e.target === overlay && overlay._close) overlay._close(); });
 
-  /* скролл вкладок колесом */
   tabsBar.addEventListener('wheel', e => {
     if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
       tabsBar.scrollLeft += e.deltaY;
@@ -1516,94 +1881,124 @@ function bindUI() {
     }
   }, { passive: false });
 
-  /* масштаб колёсиком */
-  workspace.addEventListener('wheel', e => {
+  window.addEventListener('wheel', e => {
     if (!e.ctrlKey) return;
     e.preventDefault();
-    state.zoom = Math.max(12, Math.min(24, state.zoom + (e.deltaY < 0 ? 1 : -1)));
-    applyZoom();
-    savePrefsDebounced();
+    if (e.deltaY) setZoom(state.zoom + (e.deltaY < 0 ? 1 : -1));
   }, { passive: false });
 
-  /* ширина панелей меняется — слой подсветки подстраиваем под textarea */
-  window.addEventListener('resize', () => {
-    state.tabs.forEach(syncEditorMetrics);
-  });
-
-  /* выделение в редакторе — обновляем позицию */
   document.addEventListener('selectionchange', () => {
     const t = activeTab();
-    if (t && document.activeElement === t.el.ta) updateStatus(t);
+    if (t && document.activeElement === t.el.ta) schedulePos(t);
   });
 
-  /* ссылки из предпросмотра — во внешний браузер */
   workspace.addEventListener('click', e => {
+    const t = activeTab();
+    if (t && e.target.matches('li.task > input')) { toggleTask(t, e.target); return; }
     const a = e.target.closest('.md-body a[href]');
-    if (!a) return;
-    const href = a.getAttribute('href');
-    if (/^(https?:|mailto:)/i.test(href)) {
-      e.preventDefault();
-      if (NATIVE) NL.os.open(href);
-      else window.open(href, '_blank');
-    } else {
-      e.preventDefault();
-    }
+    if (!a || !t) return;
+    e.preventDefault();
+    followLink(t, a.getAttribute('href'));
   });
+  workspace.addEventListener('auxclick', e => { if (e.target.closest('a')) e.preventDefault(); });
+
+  /* вернулись в окно — проверим, не изменился ли файл и картинки */
+  window.addEventListener('focus', () => {
+    imgCache.clear();
+    checkDisk(activeTab());
+  });
+  window.addEventListener('pagehide', () => { saveSessionNow(); });
 }
 
-const savePrefsDebounced = debounce(savePrefs, 400);
+/* http — в браузер, #якорь — к заголовку, соседний .md — во вкладку */
+function followLink(tab, href) {
+  if (/^(https?:|mailto:)/i.test(href)) {
+    NL.os.open(href);
+    return;
+  }
+  let target = href;
+  try { target = decodeURIComponent(href); } catch (e) {}
+  if (target.startsWith('#')) {
+    const slug = s => s.toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, '').trim().replace(/\s+/g, '-');
+    const h = Array.from(previewHeads(tab)).find(x => slug(x.textContent) === slug(target.slice(1).replace(/-/g, ' ')));
+    if (h) h.scrollIntoView({ block: 'start' });
+    return;
+  }
+  const file = target.split('#')[0];
+  if (MD_EXT.test(file) && (tab.path || /^([a-zA-Z]:|[\\/])/.test(file))) {
+    loadFile(tab.path ? joinPath(dirname(tab.path), file) : file, { viewMode: tab.viewMode });
+  }
+}
 
-/* глобальные горячие клавиши */
+/* глобальные клавиши — по физическим кодам, работают и в русской раскладке */
 function bindKeys() {
   window.addEventListener('keydown', e => {
-    const mod = e.ctrlKey || e.metaKey;
-    const k = e.key.toLowerCase();
+    const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
+    const c = e.code, shift = e.shiftKey;
 
-    if (mod && k === 'n' && !e.shiftKey) { e.preventDefault(); newFile(); }
-    else if (mod && k === 'o') { e.preventDefault(); openDialog(); }
-    else if (mod && k === 's' && !e.shiftKey) { e.preventDefault(); saveActive(); }
-    else if (mod && k === 's' && e.shiftKey) { e.preventDefault(); saveActive(true); }
-    else if (mod && k === 'f') { e.preventDefault(); state.find.open ? findNext(1) : openFind(); }
-    else if (mod && k === 'w') { e.preventDefault(); const t = activeTab(); if (t) closeTab(t.id); }
-    else if (mod && e.key === 'Tab') { e.preventDefault(); cycleTab(e.shiftKey ? -1 : 1); }
-    else if (mod && ['1', '2', '3'].includes(e.key)) {
-      e.preventDefault();
-      setModeForActive(['edit', 'split', 'preview'][+e.key - 1]);
-    }
-    else if (e.key === 'F3') { e.preventDefault(); if (state.find.open) findNext(e.shiftKey ? -1 : 1); }
-    else if (e.key === 'F11') { e.preventDefault(); toggleFullScreen(); }
-    else if (e.key === 'Escape') {
+    if (e.key === 'Escape') {
       if (menuClose) closeMenu();
-      else if (!overlay.hidden && overlay._close) overlay._close();
+      else if (!overlay.hidden) { if (overlay._close) overlay._close(); }
       else if (state.find.open) closeFind();
+      return;
     }
+    if (!overlay.hidden) {                     // пока открыто окно, остальное ждёт
+      if (mod && c !== 'KeyC' && c !== 'KeyA') e.preventDefault();
+      return;
+    }
+    const t = activeTab();
+    /* начали печатать на пустой палубе — сразу открываем лист */
+    if (!mod && !e.ctrlKey && e.key.length === 1 && e.key !== ' ' && !/^(INPUT|TEXTAREA)$/.test(e.target.tagName) &&
+        (!t || (isBlank(t) && t.viewMode === 'preview'))) {
+      if (!t) newFile();
+      else setMode(t, 'edit');
+      return;
+    }
+    let act = null;
+    if (mod && (c === 'KeyN' || c === 'KeyT') && !shift) act = newFile;
+    else if (mod && c === 'KeyT') act = reopenTab;
+    else if (mod && c === 'KeyO') act = shift ? openOutline : openDialog;
+    else if (mod && c === 'KeyS') act = () => saveActive(shift);
+    else if (mod && c === 'KeyF') act = () => state.find.open && document.activeElement === findInput ? findNext(1) : openFind();
+    else if (mod && c === 'KeyH') act = () => openFind(true);
+    else if (mod && c === 'KeyW') act = () => t && closeTab(t.id);
+    else if (mod && c === 'KeyE') act = () => t && setMode(t, t.viewMode === 'preview' ? 'edit' : 'preview');
+    else if (mod && c === 'Tab') act = () => cycleTab(shift ? -1 : 1);
+    else if (mod && /^Digit[123]$/.test(c)) act = () => setMode(t, ['edit', 'split', 'preview'][+c[5] - 1]);
+    else if (mod && (c === 'Equal' || c === 'NumpadAdd')) act = () => setZoom(state.zoom + 1);
+    else if (mod && (c === 'Minus' || c === 'NumpadSubtract')) act = () => setZoom(state.zoom - 1);
+    else if (mod && (c === 'Digit0' || c === 'Numpad0')) act = () => setZoom(15);
+    else if (mod && (c === 'KeyR' || c === 'KeyP') || c === 'F5') act = () => {};  // не перезагружаем страницу
+    else if (c === 'F3') act = () => state.find.open ? findNext(shift ? -1 : 1) : openFind();
+    else if (c === 'F11') act = toggleFullScreen;
+    if (!act) return;
+    e.preventDefault();
+    closeMenu();
+    if (!e.repeat || c === 'F3' || c === 'Equal' || c === 'Minus' || c === 'Tab') act();
   });
 }
 
 /* ============================================================
-   17. Запуск
+   19. Запуск
    ============================================================ */
-/* Показываем окно только когда страница готова — без тёмной вспышки. */
 let shown = false;
 function showWindow() {
   if (shown) return;
   shown = true;
-  if (!NATIVE) return;
-  try { NL.window.show(); } catch (e) {}
+  if (NATIVE) { try { NL.window.show(); } catch (e) {} }
 }
 
 async function init() {
-  /* страховка: если что-то пойдёт не так, окно всё равно появится */
-  setTimeout(showWindow, 2500);
+  setTimeout(showWindow, 1500);                // страховка
+  $('#heroMascot').innerHTML = window.SAILOR.full();
+  $('#mascotMini').innerHTML = window.SAILOR.mini();
+  emptyState.hidden = true;
+  setTerms(window.DICT.STARTER, false);
+  bindTips();
 
   if (NATIVE) {
-    NL.events.on('windowClose', onWindowClose);
-    NL.events.on('openedFile', e => {
-      const d = e.detail || {};
-      const path = typeof d === 'string' ? d : (d.path || d.filename);
-      if (path && MD_EXT.test(path)) loadFile(path);
-    });
     try { NL.init(); } catch (e) {}
+    NL.events.on('windowClose', onWindowClose);
   } else {
     $('#stDemo').hidden = false;
   }
@@ -1611,47 +2006,37 @@ async function init() {
   const prefs = await stGet('prefs');
   if (prefs) {
     if (prefs.theme === 'night' || prefs.theme === 'day') state.theme = prefs.theme;
-    if (prefs.zoom >= 12 && prefs.zoom <= 24) state.zoom = prefs.zoom;
+    if (prefs.zoom >= 11 && prefs.zoom <= 28) state.zoom = prefs.zoom;
+    if (prefs.split >= 20 && prefs.split <= 80) state.split = prefs.split;
     state.autosave = !!prefs.autosave;
     state.welcomeShown = !!prefs.welcomeShown;
     state.rememberPos = !!prefs.rememberPos;
-    state.restorePos = !!prefs.rememberPos;
     if (prefs.win && typeof prefs.win === 'object') state.win = prefs.win;
-    if (prefs.openPos && typeof prefs.openPos === 'object') state.openPos = prefs.openPos;
     if (Array.isArray(prefs.recents)) state.recents = prefs.recents;
   }
+  const saved = await stGet('dict');
+  if (Array.isArray(saved) && saved.length >= 100) setTerms(saved, true);
   applyTheme();
   applyZoom();
-
+  applySplit();
   bindUI();
   bindKeys();
   bindDnD();
-
   await restoreWindowState();
 
+  /* сначала прошлая сессия, потом файлы из командной строки поверх неё */
+  let hadSession = false;
+  try { hadSession = await restoreSession(); }
+  catch (e) { console.error(e); }
+  state.restoring = false;
+  for (const p of getLaunchFiles()) await loadFile(p, { viewMode: 'preview' });
 
-  const launchFiles = getLaunchFiles();
-  const hadSession = launchFiles.length ? false : await restoreSession();
-  /* Кэш позиций живёт только внутри текущего запуска: если пользователь
-     закрыл вкладку, старая позиция больше не должна всплывать. */
-  state.openPos = state.rememberPos ? Object.assign({}, state.openPos) : {};
-  state.cursorPos = {};
-  for (const p of launchFiles) await loadFile(p);
-  /* Приветствие — только при самом первом запуске.
-     Если пользователь закрыл все вкладки, приложение открывается пустым. */
   if (!state.tabs.length && !hadSession && !state.welcomeShown) {
-    await openWelcome();
+    newTab({ name: 'приветствие.md', content: WELCOME });
     state.welcomeShown = true;
     savePrefs();
   }
-
-  for (const t of state.tabs) {
-    const saved = state.openPos[t.path || t.name];
-    applyOpenPosition(t, saved && saved.pos, saved && saved.scroll);
-  }
-  state.openPos = {};
-  state.cursorPos = {};
-
+  updateEmpty();
   showWindow();
   if (NATIVE) setInterval(rememberWindowState, 2000);
 }

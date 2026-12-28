@@ -1,7 +1,8 @@
 /* ============================================================
    МОРЯЧОК · highlight.js — подсветка Markdown в редакторе
-   Слой <pre> под прозрачным <textarea>. Только цвет и фон —
-   метрики шрифта не меняются, слои не расходятся.
+   Слой <pre> под прозрачным <textarea>: по одному <div> на строку.
+   При наборе переписываются только изменившиеся строки.
+   Только цвет и фон — метрики шрифта не меняются.
    ============================================================ */
 (function () {
 'use strict';
@@ -11,126 +12,127 @@ const esc = s => s
   .replace(/</g, '&lt;')
   .replace(/>/g, '&gt;');
 
-/* инлайн-разметка внутри строки */
-function inlineHl(escaped) {
+const cache = new Map();
+
+/* инлайн-разметка внутри строки (на входе — сырой текст) */
+function inlineHl(raw) {
+  const hit = cache.get(raw);
+  if (hit !== undefined) return hit;
+
   const stash = [];
   const keep = html => { stash.push(html); return '\x00' + (stash.length - 1) + '\x00'; };
-  let t = escaped;
+  let t = esc(raw);
 
-  // код-спаны прячем первыми (маркеры и пробелы сохраняем один в один)
+  /* код-спаны прячем первыми (маркеры и пробелы сохраняем один в один) */
   t = t.replace(/(``+)([\s\S]*?)\1/g, (m, f, c) =>
     keep('<span class="hl-code">' + f + c + f + '</span>'));
-  t = t.replace(/`([^`\n]+)`/g, (m, c) =>
+  t = t.replace(/`([^`]+)`/g, (m, c) =>
     keep('<span class="hl-code">`' + c + '`</span>'));
 
-  // картинки и ссылки
-  t = t.replace(/(!?)\[([^\]]*)\]\(([^)\s]*)\)/g, (m, bang, txt, url) => {
-    if (bang) return keep('<span class="hl-marker">!' + '[' + txt + ']</span>' +
-      '<span class="hl-url">(' + url + ')</span>');
-    return keep('<span class="hl-link">[' + txt + ']</span>' +
-      '<span class="hl-url">(' + url + ')</span>');
-  });
+  t = t.replace(/(!?)\[([^\]]*)\]\(([^)]*)\)/g, (m, bang, txt, url) =>
+    keep('<span class="' + (bang ? 'hl-marker' : 'hl-link') + '">' + bang + '[' + txt + ']</span>' +
+      '<span class="hl-url">(' + url + ')</span>'));
 
-  // выделения (звёздочки оставляем в тексте — слой подсветки обязан
-  // совпадать с textarea посимвольно, иначе выделение «съезжает»)
-  t = t.replace(/\*\*\*([^*\n]+)\*\*\*/g, '<span class="hl-bold">***$1***</span>');
-  t = t.replace(/\*\*([^*\n]+?)\*\*/g, '<span class="hl-bold">**$1**</span>');
-  t = t.replace(/(^|[^\w*])\*([^*\n]+?)\*(?!\w)/g, '$1<span class="hl-em">*$2*</span>');
-  t = t.replace(/~~([^~\n]+)~~/g, '<span class="hl-strike">~~$1~~</span>');
-  t = t.replace(/==([^=\n]+)==/g, '<span class="hl-em">==$1==</span>');
+  /* звёздочки остаются в тексте — слой обязан совпадать посимвольно */
+  t = t.replace(/\*\*\*([^*]+)\*\*\*/g, '<span class="hl-bold">***$1***</span>');
+  t = t.replace(/\*\*([^*]+?)\*\*/g, '<span class="hl-bold">**$1**</span>');
+  t = t.replace(/(^|[^\w*])\*([^*]+?)\*(?!\w)/g, '$1<span class="hl-em">*$2*</span>');
+  t = t.replace(/~~([^~]+)~~/g, '<span class="hl-strike">~~$1~~</span>');
+  t = t.replace(/==([^=]+)==/g, '<span class="hl-em">==$1==</span>');
 
   let prev;
   do { prev = t; t = t.replace(/\x00(\d+)\x00/g, (m, i) => stash[+i]); } while (t !== prev);
+
+  if (cache.size > 20000) cache.clear();
+  cache.set(raw, t);
   return t;
 }
 
-/* полный проход по строкам */
-function highlight(src) {
-  const lines = String(src).replace(/\r\n?/g, '\n').split('\n');
-  const out = [];
-  let inFence = false;
-  let inFront = false;
-  let frontSeen = false;
+const span = (cls, raw) => '<span class="' + cls + '">' + esc(raw) + '</span>';
 
-  for (let idx = 0; idx < lines.length; idx++) {
-    const line = lines[idx];
-    const e = esc(line);
+/* HTML для каждой строки исходника */
+function lines(src) {
+  const list = String(src).split('\n');
+  const out = new Array(list.length);
+  let fence = null;                 // открытый кодовый забор
+  let front = false;
 
-    // --- кодовый забор ---
-    if (/^\s{0,3}(`{3,}|~{3,})/.test(line)) {
-      out.push('<span class="hl-fence">' + e + '</span>');
-      inFence = !inFence;
-      continue;
+  if (list[0].trim() === '---') {
+    for (let i = 1; i < list.length; i++) {
+      if (list[i].trim() === '---') { front = true; break; }
     }
-    if (inFence) {
-      out.push('<span class="hl-codeblock">' + e + '</span>');
-      continue;
-    }
-
-    // --- front matter (только в начале файла) ---
-    if (!frontSeen && line.trim() === '---' && idx === 0) {
-      inFront = true;
-      frontSeen = true;
-      out.push('<span class="hl-front">' + e + '</span>');
-      continue;
-    }
-    if (inFront) {
-      out.push('<span class="hl-front">' + e + '</span>');
-      if (line.trim() === '---' || line.trim() === '...' || line.trim() === '') inFront = false;
-      continue;
-    }
-    if (idx === 0) frontSeen = true;
-
-    // --- заголовок ---
-    let m = line.match(/^(\s*#{1,6})(\s+)([\s\S]*)$/);
-    if (m) {
-      out.push('<span class="hl-h">' + esc(m[1]) + '</span>' +
-        inlineHl(esc(m[2] + m[3])));
-      continue;
-    }
-
-    // --- горизонтальная линия ---
-    if (/^\s{0,3}((\*\s*){3,}|(-\s*){3,}|(_\s*){3,})$/.test(line)) {
-      out.push('<span class="hl-hr">' + e + '</span>');
-      continue;
-    }
-
-    // --- цитата ---
-    m = line.match(/^(\s*(?:>\s?)+)([\s\S]*)$/);
-    if (m && line.trim() !== '' && line.trimStart().startsWith('>')) {
-      out.push('<span class="hl-quote">' + esc(m[1]) + '</span>' +
-        inlineHl(esc(m[2])));
-      continue;
-    }
-
-    // --- пункт списка (в т.ч. чек-лист) ---
-    m = line.match(/^(\s*)([-*+]|\d+[.)])(\s+)([\s\S]*)$/);
-    if (m) {
-      const rest = m[4];
-      const task = rest.match(/^(\[[ xX]\])(\s*)([\s\S]*)$/);
-      let head = '<span class="hl-marker">' + esc(m[1] + m[2]) + '</span>' + esc(m[3]);
-      if (task) {
-        head += '<span class="' + (task[1] !== '[ ]' ? 'hl-taskdone' : 'hl-task') + '">' +
-          esc(task[1]) + '</span>' + esc(task[2]);
-        out.push(head + inlineHl(esc(task[3])));
-      } else {
-        out.push(head + inlineHl(esc(rest)));
-      }
-      continue;
-    }
-
-    // --- разделитель таблицы ---
-    if (line.includes('|') && line.includes('-') &&
-        /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/.test(line)) {
-      out.push('<span class="hl-tbl">' + e + '</span>');
-      continue;
-    }
-
-    out.push(inlineHl(e));
   }
 
-  return out.join('\n') + '\n'; // хвостовой \n — чтобы скролл совпадал с textarea
+  for (let i = 0; i < list.length; i++) {
+    const line = list[i];
+    let m;
+
+    if (front) {
+      out[i] = span('hl-front', line);
+      if (i > 0 && line.trim() === '---') front = false;
+      continue;
+    }
+    if (fence) {
+      const close = line.trim();
+      const isClose = close.startsWith(fence) && !close.replace(new RegExp('\\' + fence[0], 'g'), '');
+      out[i] = span(isClose ? 'hl-fence' : 'hl-codeblock', line);
+      if (isClose) fence = null;
+      continue;
+    }
+    if ((m = line.match(/^\s{0,3}(`{3,}|~{3,})/))) {
+      fence = m[1];
+      out[i] = span('hl-fence', line);
+      continue;
+    }
+    if ((m = line.match(/^(\s{0,3}#{1,6})(\s[\s\S]*)$/))) {
+      out[i] = span('hl-h', m[1]) + inlineHl(m[2]);
+      continue;
+    }
+    if (/^\s{0,3}((\*\s*){3,}|(-\s*){3,}|(_\s*){3,})$/.test(line)) {
+      out[i] = span('hl-hr', line);
+      continue;
+    }
+    if ((m = line.match(/^(\s*>(?:\s?>)*\s?)([\s\S]*)$/))) {
+      out[i] = span('hl-quote', m[1]) + inlineHl(m[2]);
+      continue;
+    }
+    if ((m = line.match(/^(\s*)([-*+]|\d+[.)])(\s+)([\s\S]*)$/))) {
+      let head = span('hl-marker', m[1] + m[2]) + m[3];
+      const task = m[4].match(/^(\[[ xX]\])([\s\S]*)$/);
+      out[i] = task
+        ? head + span(task[1] !== '[ ]' ? 'hl-taskdone' : 'hl-task', task[1]) + inlineHl(task[2])
+        : head + inlineHl(m[4]);
+      continue;
+    }
+    if (line.includes('|') && line.includes('-') && /^[\s|:-]+$/.test(line)) {
+      out[i] = span('hl-tbl', line);
+      continue;
+    }
+    out[i] = inlineHl(line);
+  }
+  return out;
 }
 
-window.HL = { highlight };
+/* обновляет только изменившиеся строки внутри контейнера */
+function paint(box, src, prev) {
+  const next = lines(src);
+  const old = prev || [];
+  if (!prev) box.textContent = '';
+  let a = 0;
+  const max = Math.min(old.length, next.length);
+  while (a < max && old[a] === next[a]) a++;
+  let b = 0;
+  while (b < max - a && old[old.length - 1 - b] === next[next.length - 1 - b]) b++;
+
+  for (let i = old.length - b - 1; i >= a; i--) box.children[i].remove();
+  if (next.length - b > a) {
+    const tpl = document.createElement('template');
+    tpl.innerHTML = next.slice(a, next.length - b)
+      .map(h => '<div>' + (h || '<br>') + '</div>').join('');
+    box.insertBefore(tpl.content, box.children[a] || null);
+  }
+  return next;
+}
+
+window.HL = { lines, paint };
 })();

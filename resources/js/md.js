@@ -33,33 +33,51 @@ function inline(raw) {
     keep('<code>' + c.trim() + '</code>'));
   t = t.replace(/`([^`\n]+)`/g, (m, c) => keep('<code>' + c + '</code>'));
 
-  // картинки ![alt](src)
-  t = t.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;([^&]*)&quot;)?\)/g, (m, alt, src, title) =>
-    keep('<img src="' + src + '" alt="' + alt + '"' +
+  // \* \_ \# и прочие экранированные знаки
+  t = t.replace(/\\([\\*_~=\[\]()#+\-.!|>])/g, (m, c) => keep(c === '>' ? '&gt;' : c));
+
+  // картинки ![alt](src) и ссылки [текст](url); в адресе допустимы парные скобки
+  const URL = '\\((&lt;.*?&gt;|(?:[^()\\s]|\\([^()\\s]*\\))+)(?:\\s+&quot;(.*?)&quot;)?\\)';
+  const unwrap = u => u.startsWith('&lt;') ? u.slice(4, -4) : u;
+  const safe = u => /^\s*(javascript|vbscript|data):/i.test(u) ? '#' : u;
+
+  t = t.replace(new RegExp('!\\[([^\\]]*)\\]' + URL, 'g'), (m, alt, src, title) =>
+    keep('<img src="' + unwrap(src) + '" alt="' + alt + '"' +
       (title ? ' title="' + title + '"' : '') + '>'));
 
-  // ссылки [текст](url)
-  t = t.replace(/\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;([^&]*)&quot;)?\)/g, (m, txt, url, title) =>
-    keep('<a href="' + url + '"' + (title ? ' title="' + title + '"' : '') + '>' +
-      (txt || url) + '</a>'));
+  t = t.replace(new RegExp('\\[([^\\]]*)\\]' + URL, 'g'), (m, txt, url, title) => {
+    const href = safe(unwrap(url));
+    return keep('<a href="' + href + '"' + (title ? ' title="' + title + '"' : '') + '>' +
+      (txt ? emphasis(txt) : href) + '</a>');
+  });
 
+  // голые адреса http(s)://…
+  t = t.replace(/(^|[\s(])(&lt;)?(https?:\/\/[^\s<\x00]+?)(&gt;)?(?=[.,;:!?)]*(\s|$))/g,
+    (m, pre, lt, url, gt) => pre + keep('<a href="' + url + '">' + url + '</a>'));
+
+  t = emphasis(t);
+
+  // возвращаем защищённые фрагменты (вложенность ссылок/картинок)
+  let prev;
+  do { prev = t; t = t.replace(/\x00(\d+)\x00/g, (m, i) => stash[+i]); } while (t !== prev);
+  return t;
+}
+
+function emphasis(t) {
   // ***жирный курсив*** / ___жирный курсив___
   t = t.replace(/\*\*\*([^*\n]+)\*\*\*/g, '<strong><em>$1</em></strong>');
   t = t.replace(/___([^_\n]+)___/g, '<strong><em>$1</em></strong>');
   // **жирный**
   t = t.replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>');
-  t = t.replace(/__([^_\n]+?)__/g, '<strong>$1</strong>');
+  t = t.replace(/(^|[^\p{L}\p{N}_])__([^_\n]+?)__(?![\p{L}\p{N}_])/gu, '$1<strong>$2</strong>');
   // *курсив*
   t = t.replace(/(^|[^\w*])\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\w)/g, '$1<em>$2</em>');
-  t = t.replace(/(^|[^\w_])_(?!\s)([^_\n]+?)(?<!\s)_(?!\w)/g, '$1<em>$2</em>');
+  t = t.replace(/(^|[^\p{L}\p{N}_])_(?!\s)([^_\n]+?)(?<!\s)_(?![\p{L}\p{N}_])/gu, '$1<em>$2</em>');
   // ~~зачёркнутый~~
   t = t.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
   // ==подсветка==
   t = t.replace(/==([^=\n]+)==/g, '<mark>$1</mark>');
 
-  // возвращаем защищённые фрагменты (вложенность ссылок/картинок)
-  let prev;
-  do { prev = t; t = t.replace(/\x00(\d+)\x00/g, (m, i) => stash[+i]); } while (t !== prev);
   return t;
 }
 
@@ -142,8 +160,8 @@ function parseListBlock(lines) {
 function splitRow(line) {
   let s = line.trim();
   if (s.startsWith('|')) s = s.slice(1);
-  if (s.endsWith('|')) s = s.slice(0, -1);
-  return s.split('|').map(c => c.trim());
+  if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
+  return s.split(/(?<!\\)\|/).map(c => c.trim());
 }
 function isTableSep(line) {
   if (!line.includes('-') || !line.includes('|')) return false;
@@ -151,7 +169,7 @@ function isTableSep(line) {
 }
 
 /* ---------------- основной проход ---------------- */
-function render(src) {
+function blocks(src) {
   const lines = String(src).replace(/\r\n?/g, '\n').split('\n');
   const out = [];
   let i = 0;
@@ -182,13 +200,13 @@ function render(src) {
     if (/^\s*$/.test(line)) { i++; continue; }
 
     // код-блок
-    let m = line.match(/^\s{0,3}(`{3,}|~{3,})\s*(\S*)\s*$/);
+    let m = line.match(/^\s{0,3}(`{3,}|~{3,})\s*([^\s`]*)[^`]*$/);
     if (m) {
       const fence = m[1][0].repeat(m[1].length);
       const lang = m[2] || '';
       let j = i + 1;
       const buf = [];
-      while (j < lines.length && !new RegExp('^\\s{0,3}' + fence + '\\s*$').test(lines[j])) {
+      while (j < lines.length && !new RegExp('^\\s{0,3}' + fence + m[1][0] + '*\\s*$').test(lines[j])) {
         buf.push(lines[j]); j++;
       }
       out.push('<pre><code' + (lang ? ' class="lang-' + esc(lang) + '"' : '') + '>' +
@@ -283,8 +301,10 @@ function render(src) {
     i = j;
   }
 
-  return out.join('\n');
+  return out;
 }
 
-window.MD = { render, inline, esc, isTableSep };
+const render = src => blocks(src).join('\n');
+
+window.MD = { render, blocks, inline, esc, isTableSep };
 })();
